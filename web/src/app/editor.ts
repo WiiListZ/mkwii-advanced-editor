@@ -2,7 +2,7 @@
 // It has no UI of its own: React components subscribe to it and call its methods.
 
 import { ambientSoundOf, ambientSoundSamples } from "../../js/data/ambient-sounds.js";
-import { effectObjectOf, objectEffectFiles } from "../../js/data/effect-objects.js";
+import { effectObjectFiles, effectObjectOf, objectEffectFiles } from "../../js/data/effect-objects.js";
 import { parseBRSAR } from "../../js/formats/brsar.js";
 import * as THREE from "three";
 import { toast } from "sonner";
@@ -43,7 +43,7 @@ import { isItemSlot, isStatsFile } from "../../js/formats/params.js";
 
 export const PATH_KINDS = ["ENPT", "ITPT", "CKPT", "POTI"];
 export const LAYER_LABEL: Record<string, string> = { VISUAL: "Track model", SKY: "Sky", KCL: "Collision", MODEL: "Reference model", GRID: "Grid", ...SECTION_LABEL };
-const PERSISTED = ["workspace", "riivolutionXml", "cameraPreview", "hideGrid", "confirmModelDrop", "partsFolder", "favoriteObjects", "favoriteModelSources", "favoriteModelParts", "iconSize", "checkpointWidth", "autoCheckpointWidth", "pathWidth", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showDescriptions", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "textureBrushSize", "uiFont", "offerCopyUpdates", "keepBackups", "keepVersions", "versionsKept", "map2DAddSeveral", "introFollow", "introTimelineHeight", "dragToMove", "hideMoveArrows", "trackVideoPreviews", "discordActivity", "collisionCopyChoices", "saveCheckWarnings"] as const;
+const PERSISTED = ["workspace", "riivolutionXml", "cameraPreview", "hideGrid", "confirmModelDrop", "partsFolder", "favoriteObjects", "favoriteModelSources", "favoriteModelParts", "iconSize", "checkpointWidth", "autoCheckpointWidth", "pathWidth", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showDescriptions", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "textureBrushSize", "uiFont", "offerCopyUpdates", "keepBackups", "keepVersions", "versionsKept", "map2DAddSeveral", "map2DAlign", "introFollow", "introTimelineHeight", "dragToMove", "hideMoveArrows", "trackVideoPreviews", "discordActivity", "collisionCopyChoices", "saveCheckWarnings"] as const;
 const VIEW_SETTINGS = new Set<keyof Settings>(["hideGrid", "iconSize", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "dragToMove", "hideMoveArrows"]);
 const textEncoder = new TextEncoder();
 const sameBytes = (a: Uint8Array, b: Uint8Array) => {
@@ -65,7 +65,7 @@ export interface Settings {
   saveCheckWarnings: boolean; // Saving also stops for track check warnings, not only for errors
   collisionCopyChoices: Record<string, boolean>;
   dolphinPath: string; dolphinGame: string; workspace: string; riivolutionXml: string; partsFolder: string; favoriteObjects: number[]; favoriteModelSources: string[]; favoriteModelParts: string[];
-  confirmModelDrop: boolean; hideGrid: boolean; cameraPreview: boolean; offerCopyUpdates: boolean; keepBackups: boolean; keepVersions: boolean; versionsKept: number; map2DAddSeveral: boolean;
+  confirmModelDrop: boolean; hideGrid: boolean; cameraPreview: boolean; offerCopyUpdates: boolean; keepBackups: boolean; keepVersions: boolean; versionsKept: number; map2DAddSeveral: boolean; map2DAlign: boolean;
   introFollow: boolean; // Cameras tab: the 3D view jumps to the intro camera at the playhead
   introTimelineHeight: number; // Cameras tab: height of the keyframe timeline under the 3D view (px)
   uiFont: "default" | "game";
@@ -77,7 +77,7 @@ export const DEFAULT_SETTINGS = {
   collisionCopyChoices: {},
   iconSize: 150, checkpointWidth: 3000, autoCheckpointWidth: true, pathWidth: 20, trackVideoPreviews: true, discordActivity: true, saveCheckWarnings: true,
   modelMode: "real", displayMode: "visual", modelEditing: true, smartAlignment: false, animations: true, showLabels: true, selectionBox: false, showAreaVolumes: true, areaOutlinesThroughWalls: false, showEffects: true, showDescriptions: true, quality: "high",
-  flySpeed: 1, lookSensitivity: 1, hideCursorWhileLooking: true, dragToMove: false, hideMoveArrows: false, textureBrushSize: 8, confirmModelDrop: true, hideGrid: true, cameraPreview: true, uiFont: "default", offerCopyUpdates: true, keepBackups: true, keepVersions: true, versionsKept: 20, map2DAddSeveral: false, introFollow: true, introTimelineHeight: 118,
+  flySpeed: 1, lookSensitivity: 1, hideCursorWhileLooking: true, dragToMove: false, hideMoveArrows: false, textureBrushSize: 8, confirmModelDrop: true, hideGrid: true, cameraPreview: true, uiFont: "default", offerCopyUpdates: true, keepBackups: true, keepVersions: true, versionsKept: 20, map2DAddSeveral: false, map2DAlign: false, introFollow: true, introTimelineHeight: 118,
 } satisfies Partial<Settings>;
 
 export type CollisionShapeKind = keyof typeof COLLISION_SHAPES;
@@ -2335,7 +2335,7 @@ export class Editor {
   // Where an object type's effect files are: already in this track, in a track of the tracks folder
   // (the first that has them all, single-player archives first), or nowhere (null).
   effectSource(objectId: number): { inTrack: boolean; archive?: string; label?: string } | null {
-    const files = objectEffectFiles(objectId);
+    const files = effectObjectFiles(objectId);
     if (!files.length) return null;
     if (this.doc.szs && files.every((p: string) => findFile(this.doc.szs, p))) return { inTrack: true };
     const found = this.trackArchives.find((a) => files.every((p: string) => a.files.has(p.toLowerCase())));
@@ -2349,13 +2349,14 @@ export class Editor {
     if (!this.doc.szs) return toast.error("Open a track archive (.szs) first");
     const objectId = await dialogs.open("addEffect", {}) as number | null;
     if (objectId == null) return;
-    const effect = effectObjectOf(objectId), source = this.effectSource(objectId);
-    if (!effect || !source) return toast.error("The files of this effect were not found in the game folder");
-    const point = at || await this.pickPoint(`Click on the track where the ${effect.label.toLowerCase()} go · Esc for the centre of the view`) || this.viewport?.viewCenterPoint() || [0, 0, 0];
+    const found = effectObjectOf(objectId), source = this.effectSource(objectId);
+    if (!found || !source) return toast.error("The files of this effect were not found in the game folder");
+    const effect = { ...found, label: found.label || this.objectLabel(objectId) };
+    const point = at || await this.pickPoint(`Click on the track where ${effect.label} goes · Esc for the centre of the view`) || this.viewport?.viewCenterPoint() || [0, 0, 0];
     try {
       if (!source.inTrack) {
-        const files = objectEffectFiles(objectId).filter((p: string) => !findFile(this.doc.szs, p));
-        const read = await this.withBusy(`Copying ${effect.label.toLowerCase()} from ${source.label}…`, () => Promise.all(files.map(async (p: string) => ({ path: p, data: await api.readArchiveFile(source.archive!, p) }))));
+        const files = effectObjectFiles(objectId).filter((p: string) => !findFile(this.doc.szs, p));
+        const read = await this.withBusy(`Copying ${effect.label} from ${source.label}…`, () => Promise.all(files.map(async (p: string) => ({ path: p, data: await api.readArchiveFile(source.archive!, p) }))));
         for (const f of read) this.doc.changeArchiveFile(`Effect files of ${effect.label}`, f.path, f.data);
       }
       this.ops.add("GOBJ", point, { objectId });

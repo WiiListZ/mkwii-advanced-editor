@@ -12,6 +12,7 @@ import { NumberField } from "../number-field";
 import { parseBRRES, partsSharingVertices, setBRRESVertexValues, textureRGBA } from "../../../js/formats/brres.js";
 import { SelectBox } from "@/components/ui/select-box";
 
+// Coordinates of the UV view are in these units, whatever its size on screen.
 const VIEW = 420;
 
 export function VertexEditorDialog({ brres, modelName, partName, close }: { brres: Uint8Array; modelName: string; partName: string; close: (v: Uint8Array | null) => void }) {
@@ -24,7 +25,18 @@ export function VertexEditorDialog({ brres, modelName, partName, close }: { brre
   const [set, setSet] = React.useState(sets[0] ?? 0);
   const [selected, setSelected] = React.useState<Set<number>>(new Set());
   const [view, setView] = React.useState({ cx: 0.5, cy: 0.5, scale: 1 });
-  const canvas = React.useRef<HTMLCanvasElement>(null);
+  const canvas = React.useRef<HTMLCanvasElement>(null), host = React.useRef<HTMLDivElement>(null);
+  // Size of the square view on screen (CSS pixels): as large as the space beside the controls allows.
+  const [side, setSide] = React.useState(VIEW);
+  React.useLayoutEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const fit = () => setSide(Math.max(160, Math.floor(Math.min(el.clientWidth, el.clientHeight))));
+    const observer = new ResizeObserver(fit);
+    observer.observe(el); fit();
+    return () => observer.disconnect();
+  }, [tab]);
+  const dpr = Math.min(3, window.devicePixelRatio || 1), pixels = Math.round(side * dpr);
   const drag = React.useRef<{ kind: "move" | "box" | "pan"; x: number; y: number; start?: Map<number, number[]>; box?: number[]; cx?: number; cy?: number } | null>(null);
   const [box, setBox] = React.useState<number[] | null>(null);
   // The texture under the UVs: the first layer of the part's material.
@@ -49,6 +61,9 @@ export function VertexEditorDialog({ brres, modelName, partName, close }: { brre
   React.useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
     if (!ctx || tab !== "uv" || !uvArray) return;
+    // Drawn at the screen's resolution; one unit of line or point stays one screen pixel.
+    const k = pixels / VIEW, px = VIEW / side;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
     ctx.fillStyle = "#14181c"; ctx.fillRect(0, 0, VIEW, VIEW);
     // The texture repeats: draw the tiles around 0–1 that are in view.
     if (image) for (let ty = -2; ty <= 2; ty++) for (let tx = -2; tx <= 2; tx++) {
@@ -57,8 +72,9 @@ export function VertexEditorDialog({ brres, modelName, partName, close }: { brre
     }
     ctx.globalAlpha = 1;
     const [ox, oy] = toScreen(0, 0), [ex, ey] = toScreen(1, 1);
-    ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.setLineDash([4, 4]); ctx.strokeRect(ox, oy, ex - ox, ey - oy); ctx.setLineDash([]);
-    ctx.strokeStyle = "rgba(125,211,252,.9)"; ctx.lineWidth = 1;
+    ctx.lineWidth = px;
+    ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.setLineDash([4 * px, 4 * px]); ctx.strokeRect(ox, oy, ex - ox, ey - oy); ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(125,211,252,.9)";
     for (let k = 0; k + 2 < ids.length; k += 3) {
       if (ids[k] < 0 || ids[k + 1] < 0 || ids[k + 2] < 0) continue;
       const p = [0, 1, 2].map((j) => toScreen(...(uv(ids[k + j]) as [number, number])));
@@ -66,14 +82,14 @@ export function VertexEditorDialog({ brres, modelName, partName, close }: { brre
     }
     for (const i of entries) {
       const [x, y] = toScreen(...(uv(i) as [number, number]));
-      ctx.fillStyle = selected.has(i) ? "#fbbf24" : "#e5e7eb"; ctx.fillRect(x - 2.5, y - 2.5, 5, 5);
+      ctx.fillStyle = selected.has(i) ? "#fbbf24" : "#e5e7eb"; ctx.fillRect(x - 2.5 * px, y - 2.5 * px, 5 * px, 5 * px);
     }
     if (box) { ctx.strokeStyle = "#fbbf24"; ctx.strokeRect(box[0], box[1], box[2] - box[0], box[3] - box[1]); }
   });
 
   const local = (e: React.PointerEvent) => { const r = canvas.current!.getBoundingClientRect(); return [(e.clientX - r.left) * VIEW / r.width, (e.clientY - r.top) * VIEW / r.height]; };
   const nearest = (x: number, y: number) => {
-    let best = -1, distance = 8;
+    let best = -1, distance = 8 * VIEW / side;
     for (const i of entries) { const [px, py] = toScreen(...(uv(i) as [number, number])); const d = Math.hypot(px - x, py - y); if (d < distance) { distance = d; best = i; } }
     return best;
   };
@@ -126,20 +142,22 @@ export function VertexEditorDialog({ brres, modelName, partName, close }: { brre
       <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={() => close(null)}><X /></Button>
     </div>
     <div className="flex gap-1 border-b" role="tablist">
-      {sets.length > 0 && <button type="button" role="tab" aria-selected={tab === "uv"} className={cn("-mb-px border-b-2 px-3 py-1 text-xs", tab === "uv" ? "border-foreground" : "border-transparent text-muted-foreground")} onClick={() => setTab("uv")}>Texture coordinates</button>}
-      <button type="button" role="tab" aria-selected={tab === "pos"} className={cn("-mb-px border-b-2 px-3 py-1 text-xs", tab === "pos" ? "border-foreground" : "border-transparent text-muted-foreground")} onClick={() => setTab("pos")}>Positions</button>
+      {sets.length > 0 && <button type="button" role="tab" aria-selected={tab === "uv"} className={cn("-mb-px cursor-pointer border-b-2 px-3 py-1 text-xs", tab === "uv" ? "border-foreground" : "border-transparent text-muted-foreground")} onClick={() => setTab("uv")}>Texture coordinates</button>}
+      <button type="button" role="tab" aria-selected={tab === "pos"} className={cn("-mb-px cursor-pointer border-b-2 px-3 py-1 text-xs", tab === "pos" ? "border-foreground" : "border-transparent text-muted-foreground")} onClick={() => setTab("pos")}>Positions</button>
     </div>
     {shared.length > 0 && <p className="m-0 text-[11px] text-muted-foreground">These values are shared with {shared.join(", ")}: they change too.</p>}
-    {tab === "uv" && uvArray && <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] gap-3">
-      <div className="flex flex-col gap-1.5">
-        <canvas ref={canvas} width={VIEW} height={VIEW} className="size-[420px] cursor-crosshair rounded border" aria-label="Texture coordinates"
+    {tab === "uv" && uvArray && <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_240px] gap-4">
+      <div className="flex min-h-0 min-w-0 flex-col gap-1.5">
+        <div ref={host} className="flex min-h-0 flex-1 items-center justify-center" data-uv-host>
+        <canvas ref={canvas} width={pixels} height={pixels} style={{ width: side, height: side }} className="cursor-crosshair rounded border" aria-label="Texture coordinates"
           onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onContextMenu={(e) => e.preventDefault()}
           onWheel={(e) => setView((v) => ({ ...v, scale: Math.max(0.1, Math.min(40, v.scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15))) }))} />
+        </div>
         <p className="m-0 text-[11px] text-muted-foreground">Drag points to move them; drag on empty space to select several (Shift adds). Right-drag moves the view, wheel zooms. The dashed square is the texture once (0 to 1).</p>
       </div>
       <div className="flex min-h-0 flex-col gap-2 overflow-y-auto text-xs">
         {sets.length > 1 && <label className="flex items-center gap-2">Set <SelectBox aria-label="Texture coordinate set" value={set} onChange={(e) => { setSet(Number(e.target.value)); setSelected(new Set()); }} className="h-7 rounded border bg-background px-1">{sets.map((s) => <option key={s} value={s}>{s}</option>)}</SelectBox></label>}
-        <div>{selected.size} of {entries.length} selected · texture {texture?.name ?? "none"}</div>
+        <div><div className="font-medium">{selected.size} of {entries.length} selected</div><div className="truncate text-muted-foreground" title={texture?.name}>Texture {texture?.name ?? "none"}</div></div>
         {one >= 0 && <div className="flex items-center gap-1.5">U <NumberField commit aria-label="U" value={uv(one)[0]} onValue={(u) => write("uv", arrayId, new Map([[one, [u, uv(one)[1]]]]))} className="h-7 w-24 text-xs" />
           V <NumberField commit aria-label="V" value={uv(one)[1]} onValue={(v) => write("uv", arrayId, new Map([[one, [uv(one)[0], v]]]))} className="h-7 w-24 text-xs" /></div>}
         <div className="flex flex-wrap gap-1.5">

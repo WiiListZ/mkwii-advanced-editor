@@ -8,14 +8,19 @@ import { Button } from "@/components/ui/button";
 import { isDriveableType } from "../../js/data/defs.js";
 import { headingOf, turnYaw } from "../../js/editor/heading.js";
 import { useEditor } from "./hooks";
+import { alignMove } from "../../js/editor/align-2d.js";
 
 type Layer = "ALL" | "CKPT" | "ENPT" | "ITPT" | "POTI" | "KTPT" | "GOBJ" | "JGPT";
 // A marker whose `rotate` is set is the rotation handle of that element, not the element itself.
 type Marker = { key: string; x: number; y: number; kind: Layer; label: string; rotate?: { x: number; y: number } };
 type View = { cx: number; cz: number; scale: number };
+// "Align": the world X/Z of the grabbed element when the drag starts, and those of the visible
+// elements it can line up with (all but the ones being moved).
+type Align = { x: number; z: number; xs: number[]; zs: number[] };
+const ALIGN_PIXELS = 8; // how close, on screen, an element must come to line up
 type Drag =
   | { type: "pan"; sx: number; sy: number; cx: number; cz: number }
-  | { type: "move"; sx: number; sy: number; moved: boolean; items: { info: any; start: any }[] }
+  | { type: "move"; sx: number; sy: number; moved: boolean; items: { info: any; start: any }[]; align?: Align }
   | { type: "rotate"; px: number; py: number; from: number; angle: number; moved: boolean; items: { info: any; start: number[] }[] };
 
 const LAYERS: { id: Layer; label: string; color: string }[] = [
@@ -56,6 +61,7 @@ export function Map2DPanel() {
   const [layer, setLayer] = React.useState<Layer>("CKPT");
   const [pointer, setPointer] = React.useState<[number, number] | null>(null);
   const [hovered, setHovered] = React.useState<Marker | null>(null);
+  const guides = React.useRef<{ x: number | null; z: number | null }>({ x: null, z: null });
   const [, redraw] = React.useReducer((n) => n + 1, 0);
 
   const toScreen = (x: number, z: number): [number, number] => {
@@ -366,6 +372,13 @@ export function Map2DPanel() {
       ctx.beginPath(); ctx.arc(m.x, m.y, hot ? 8 : 6.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
       markers.current.push(m);
     }
+    const guide = guides.current;
+    if (guide.x !== null || guide.z !== null) {
+      ctx.strokeStyle = "#ffffffaa"; ctx.lineWidth = 1; ctx.setLineDash([6, 4]);
+      if (guide.x !== null) { const [gx] = toScreen(guide.x, 0); ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke(); }
+      if (guide.z !== null) { const [, gy] = toScreen(0, guide.z); ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke(); }
+      ctx.setLineDash([]);
+    }
     if (turning?.moved) {
       ctx.font = "600 12px system-ui"; ctx.fillStyle = "#facc15";
       ctx.fillText(`${Math.round(turning.angle)}°`, turning.px + 12, turning.py - HANDLE - 8);
@@ -421,7 +434,19 @@ export function Map2DPanel() {
     if (mode !== "replace") return;
     const picked = doc.selectedInfos({ expandGroups: true }).filter((info: any) => POINT_LAYERS.includes(info.kind));
     doc.beginEdit();
-    drag.current = { type: "move", sx, sy, moved: false,
+    let align: Align | undefined;
+    if (ed.settings.map2DAlign) {
+      // Elements being moved (a checkpoint with its edges) are not places to line up with.
+      const moving = new Set(picked.map((info: any) => String(info.item.uid)));
+      const [x, z] = toWorld(m.x, m.y), xs: number[] = [], zs: number[] = [];
+      for (const other of markers.current) {
+        if (other.rotate || moving.has(other.key.split(":")[0])) continue;
+        const [ox, oz] = toWorld(other.x, other.y);
+        xs.push(ox); zs.push(oz);
+      }
+      align = { x, z, xs, zs };
+    }
+    drag.current = { type: "move", sx, sy, moved: false, align,
       items: picked.map((info: any) => ({ info, start: structuredClone(info.item) })) };
   };
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -444,7 +469,14 @@ export function Map2DPanel() {
       const d = drag.current;
       if (!d.moved && Math.hypot(sx - d.sx, sy - d.sy) < 3) return;
       d.moved = true;
-      const delta: [number, number, number] = [(sx - d.sx) / view.current.scale, 0, (sy - d.sy) / view.current.scale];
+      let move: [number, number] = [(sx - d.sx) / view.current.scale, (sy - d.sy) / view.current.scale];
+      // Alt moves freely for a moment, without lining up.
+      if (d.align && !e.altKey) {
+        const lined = alignMove(d.align, move, ALIGN_PIXELS / view.current.scale);
+        move = lined.delta as [number, number];
+        guides.current = { x: lined.x, z: lined.z };
+      } else guides.current = { x: null, z: null };
+      const delta: [number, number, number] = [move[0], 0, move[1]];
       for (const { info, start } of d.items) doc.translate(info, start, delta);
       doc.live();
     } else {
@@ -454,6 +486,7 @@ export function Map2DPanel() {
     }
   };
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    guides.current = { x: null, z: null };
     if (drag.current?.type === "move" || drag.current?.type === "rotate") {
       if (drag.current.moved) doc.endEdit(drag.current.type === "move" ? "Move in 2D" : "Rotate in 2D");
       else doc.pending = null;
@@ -462,6 +495,7 @@ export function Map2DPanel() {
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };
   const onPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    guides.current = { x: null, z: null };
     if (drag.current?.type === "move" || drag.current?.type === "rotate") {
       if (drag.current.moved) doc.cancelEdit();
       else doc.pending = null;
@@ -510,6 +544,9 @@ export function Map2DPanel() {
           {ADDABLE.has(layer) && <label className="flex cursor-pointer items-center gap-1 px-1 text-[11px] text-white/70" title="Keep adding with each click until Select or Esc; otherwise each Add places one element">
             <input type="checkbox" className="accent-white" checked={ed.settings.map2DAddSeveral} onChange={(e) => ed.setSetting("map2DAddSeveral", e.target.checked)} aria-label="Add several" /> Add several
           </label>}
+          <label className="flex cursor-pointer items-center gap-1 px-1 text-[11px] text-white/70" title="While dragging, an element lines up with the X or the Z of the other elements shown when it comes near them, along a dashed line. Hold Alt while dragging to move freely.">
+            <input type="checkbox" className="accent-white" checked={ed.settings.map2DAlign} onChange={(e) => ed.setSetting("map2DAlign", e.target.checked)} aria-label="Align" data-map2d-align /> Align
+          </label>
           {active && <Button size="sm" variant="secondary" className="h-7 gap-1 px-2 text-xs" onClick={() => ed.stopTool()} aria-label="Select mode"><MousePointer2 className="size-3.5" /> Select</Button>}
           {doc.selection.size > 0 && <Button size="sm" variant="ghost" className="h-7 px-2 text-white/70 hover:bg-rose-500/20 hover:text-rose-200" onClick={() => ed.ops.deleteSelection()} aria-label="Delete selected"><Trash2 className="size-3.5" /></Button>}
         </div>
@@ -528,6 +565,7 @@ export function Map2DPanel() {
     <div className="pointer-events-none absolute bottom-2 left-3 rounded bg-[#10151a]/85 px-2 py-1 text-[11px] text-white/75">
       {active ? `Click the map to place ${ADD_LABEL[active as Layer]?.replace(/^Add /, "").replace("…", "") || "a point"}${ed.settings.map2DAddSeveral ? " · keep clicking to add more · Select or Esc to finish" : " · Esc to cancel"}`
         : drag.current?.type === "rotate" ? "Release to apply the rotation · Shift snaps to 15°"
+        : drag.current?.type === "move" && drag.current.align ? "Lines up with the elements it comes near · hold Alt to move freely"
         : hoverHint || (doc.selection.size ? "Drag the white handle to rotate · Q / E turn 15° · Ctrl+C / Ctrl+V paste at the mouse · Ctrl+D duplicate"
           : "Drag empty space to pan · wheel to zoom · click a point to inspect · Shift/Ctrl for multiple")}
     </div>
