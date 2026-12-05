@@ -143,6 +143,9 @@ export function externalPath(patch, item) {
 // Problems that stop a mod from loading or working, as messages.
 export function checkRiivolution(mod) {
   const problems = [];
+  // The editor's laps patch writes into StaticR.rel at places of one version of the game.
+  const partial = mod.patches.some((p) => p.items.some((i) => i.tag === 'file' && /^\/rel\/staticr\.rel$/i.test(i.attrs.disc || '') && i.attrs.offset !== undefined));
+  if (partial && (mod.regions || []).length !== 1) problems.push('The laps patch (pieces of /rel/StaticR.rel) fits one version of the game: keep the mod to the one region it was made for, or the other regions break.');
   const ids = new Set(mod.patches.map((p) => p.attrs.id));
   if (!mod.game) problems.push('Set the game ID (RMC for Mario Kart Wii).');
   if (!mod.sections.length) problems.push('Add a section with at least one option, or the mod cannot be turned on.');

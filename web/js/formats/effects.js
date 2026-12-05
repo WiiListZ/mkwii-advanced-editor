@@ -163,15 +163,17 @@ export function parseBREFF(data) {
 
 // Rebuilds the file with this list of entries, each { name, bytes }. Layout, from the files: the
 // entry table right after the block's name, then the entries, keeping what is before the table.
-export function rebuildBREFF(data, list) {
+// `align`: where the entries start in the file (a BREFT's textures at 32 bytes, as GX reads them).
+export function rebuildBREFF(data, list, align = 4) {
   const v = view(data), table = 0x18 + v.getUint32(0x18);
   const names = list.map(({ name }) => [...name].map((c) => c.charCodeAt(0)));
   // Name lengths include their terminating zero, padded as the original table does.
   const tableSize = 8 + names.reduce((sum, name) => sum + 2 + (name.length + 1) + 8, 0);
   const pad = (n) => (n + 3) & ~3;
-  const start = pad(tableSize);
+  const place = (n) => { const abs = table + pad(n); return abs + ((align - (abs % align)) % align) - table; };
+  const start = place(tableSize);
   let at = start;
-  const offsets = list.map(({ bytes }) => { const o = at; at += pad(bytes.length); return o; });
+  const offsets = list.map(({ bytes }) => { const o = place(at); at = o + pad(bytes.length); return o; });
   const out = new Uint8Array(table + at), w = view(out);
   out.set(data.subarray(0, table));
   w.setUint32(table, start);
@@ -222,4 +224,73 @@ export function setBREFFValue(data, emitterName, group, key, value) {
   const out = data.slice();
   writeField(view(out), out, group === 'emitter' ? emitter.emitter : emitter.particle, field, value);
   return out;
+}
+
+export const rebuildBREFT = (data, list) => rebuildBREFF(data, list, 32);
+
+// The texture names an emitter's particles draw, in its entry's own bytes: [{ at, length, name }].
+function particleTextureNames(bytes) {
+  const v = view(bytes), emitterSize = v.getUint32(4), particleSize = v.getUint32(8 + emitterSize);
+  const particle = 8 + emitterSize + 4, out = [];
+  for (let p = particle + PARTICLE_TEXTURE_NAMES, i = 0; i < 3 && p + 2 <= particle + particleSize; i++) {
+    const n = v.getUint16(p);
+    if (n > 64 || p + 2 + n > particle + particleSize) break;
+    out.push({ at: p + 2, length: n, name: n ? cstr(bytes, p + 2, n) : '' });
+    p += 2 + n;
+  }
+  return out;
+}
+
+// A name of the same length as `name` that `taken` does not hold (its last characters changed), so
+// that the emitter keeps its size when one of its texture names changes.
+function sameLengthName(name, taken) {
+  const digits = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  for (let k = 1; k <= Math.min(3, name.length); k++) {
+    const stem = name.slice(0, name.length - k);
+    for (let i = 0; i < digits.length ** k; i++) {
+      let suffix = '', n = i;
+      for (let j = 0; j < k; j++) { suffix = digits[n % digits.length] + suffix; n = Math.floor(n / digits.length); }
+      if (!taken.has(stem + suffix)) return stem + suffix;
+    }
+  }
+  throw new Error(`No free name like ${name}`);
+}
+
+// Brings an emitter of another effect (source BREFF and its BREFT) into this one: in place of the
+// emitter `replace` (which keeps its name, so the game still plays it where it asked for it), or as a
+// new emitter named `as`. The textures it draws come with it into this BREFT: one already there with
+// the same pixels is shared, one of the same name with other pixels arrives under a name of the same
+// length. Returns { breff, breft, textures: names added, renamed: { from: to } }.
+export function importBREFFEmitter({ breff, breft, sourceBreff, sourceBreft, emitter, replace = null, as = null }) {
+  const list = entryList(breff), source = entryList(sourceBreff).find((e) => e.name === emitter);
+  if (!source) throw new Error(`Emitter ${emitter} not found`);
+  let bytes = source.bytes.slice();
+  const name = replace || as || emitter;
+  if (!replace) {
+    if (list.some((e) => e.name === name)) throw new Error(`There is already an emitter ${name}`);
+    if (!/^[A-Za-z0-9_.-]{1,48}$/.test(name)) throw new Error('Emitter names use letters, digits, _ . and -');
+  } else if (!list.some((e) => e.name === replace)) throw new Error(`Emitter ${replace} not found`);
+  // Its textures.
+  const used = particleTextureNames(bytes).filter((t) => t.name);
+  const textures = breft ? entryList(breft) : [];
+  const sourceTextures = sourceBreft ? entryList(sourceBreft) : [];
+  const taken = new Set(textures.map((t) => t.name)), added = [], renamed = {};
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  for (const t of used) {
+    const incoming = sourceTextures.find((e) => e.name === t.name);
+    const present = textures.find((e) => e.name === t.name);
+    if (!incoming) { if (!present) throw new Error(`Texture ${t.name} of ${emitter} was not found in its effect`); continue; }
+    if (present && same(present.bytes, incoming.bytes)) continue;
+    let target = t.name;
+    if (present) {
+      target = renamed[t.name] || sameLengthName(t.name, taken);
+      renamed[t.name] = target;
+      for (let i = 0; i < target.length; i++) bytes[t.at + i] = target.charCodeAt(i);
+    }
+    if (!taken.has(target)) { textures.push({ name: target, bytes: incoming.bytes.slice() }); taken.add(target); added.push(target); }
+  }
+  if (added.length && !breft) throw new Error('This effect has no texture file (BREFT) for the textures of the emitter');
+  const index = replace ? list.findIndex((e) => e.name === replace) : list.length;
+  list.splice(index, replace ? 1 : 0, { name, bytes });
+  return { breff: rebuildBREFF(breff, list), breft: added.length ? rebuildBREFT(breft, textures) : breft, textures: added, renamed };
 }

@@ -5,22 +5,26 @@ import * as React from "react";
 import { Redo2, Save, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-type Step = { path: string; before: Uint8Array; after: Uint8Array; label: string };
+// A step changes one file, or several at once (undone and redone together).
+type Change = { path: string; before: Uint8Array; after: Uint8Array };
+type Step = { files: Change[]; label: string };
 
 export function useEditHistory(apply: (path: string, data: Uint8Array) => void) {
   const [undoStack, setUndo] = React.useState<Step[]>([]);
   const [redoStack, setRedo] = React.useState<Step[]>([]);
   const [unsaved, setUnsaved] = React.useState(false);
-  const record = (path: string, before: Uint8Array, after: Uint8Array, label: string) => {
-    apply(path, after);
-    setUndo((s) => [...s.slice(-199), { path, before, after, label }]);
+  const recordMany = (files: Change[], label: string) => {
+    if (!files.length) return;
+    for (const f of files) apply(f.path, f.after);
+    setUndo((s) => [...s.slice(-199), { files, label }]);
     setRedo([]);
     setUnsaved(true);
   };
+  const record = (path: string, before: Uint8Array, after: Uint8Array, label: string) => recordMany([{ path, before, after }], label);
   const undo = () => {
     const step = undoStack[undoStack.length - 1];
     if (!step) return;
-    apply(step.path, step.before);
+    for (const f of [...step.files].reverse()) apply(f.path, f.before);
     setUndo((s) => s.slice(0, -1));
     setRedo((s) => [...s, step]);
     setUnsaved(true);
@@ -28,13 +32,13 @@ export function useEditHistory(apply: (path: string, data: Uint8Array) => void) 
   const redo = () => {
     const step = redoStack[redoStack.length - 1];
     if (!step) return;
-    apply(step.path, step.after);
+    for (const f of step.files) apply(f.path, f.after);
     setRedo((s) => s.slice(0, -1));
     setUndo((s) => [...s, step]);
     setUnsaved(true);
   };
   const reset = () => { setUndo([]); setRedo([]); setUnsaved(false); };
-  return { record, undo, redo, reset, canUndo: undoStack.length > 0, canRedo: redoStack.length > 0, undoLabel: undoStack[undoStack.length - 1]?.label, redoLabel: redoStack[redoStack.length - 1]?.label, unsaved, saved: () => setUnsaved(false) };
+  return { record, recordMany, undo, redo, reset, canUndo: undoStack.length > 0, canRedo: redoStack.length > 0, undoLabel: undoStack[undoStack.length - 1]?.label, redoLabel: redoStack[redoStack.length - 1]?.label, unsaved, saved: () => setUnsaved(false) };
 }
 
 // Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) / Ctrl+S inside the window, except while typing in a field.

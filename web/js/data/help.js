@@ -5,7 +5,7 @@ export const KIND_HELP = {
   STGI: {
     title: 'Track settings',
     what: 'Global settings of the track: number of laps, where the karts line up and the lens-flare colour.',
-    tips: ['Most tracks use 3 laps.', 'The speed multiplier works like the 150cc / 200cc speed mods: leave it at 1.0 for normal races.'],
+    tips: ['Most tracks use 3 laps.', 'The original game always races 3 laps: when another number is saved, the editor makes the game read the laps from the track (it patches StaticR.rel, or adds its pieces to the Riivolution mod). LE-CODE, CTGP and Pulsar read them already.', 'The speed multiplier takes effect only in a game with a mod that reads it from the track (LE-CODE, CTGP, Pulsar).', 'The speed multiplier works like the 150cc / 200cc speed mods: leave it at 1.0 for normal races.'],
   },
   KTPT: {
     title: 'Start position',
@@ -211,12 +211,12 @@ export const FIELD_HELP = {
   },
   MSPT: { id: 'Identifier, normally equal to the index.', unknown: 'Unused. Leave 0.' },
   STGI: {
-    laps: 'Number of laps of a race (1-9).',
+    laps: 'Number of laps of a race (1-9). The original game always races 3: when another number is saved, the editor makes the game read it from the track (StaticR.rel, or the pieces of a Riivolution mod). LE-CODE, CTGP and Pulsar read it already.',
     pole: 'Side of the grid where the player in first position starts.',
     distance: 'Normal grid or karts closer together (for narrow starts).',
     flareFlash: 'Whether the lens flare flashes when looking at the sun.',
     flareColor: 'Colour and opacity of the lens flare.',
-    speedMod: 'Multiplies the speed of every kart on this track. 1.0 = normal.',
+    speedMod: 'Multiplies the speed of every kart on this track. 1.0 = normal. The original game ignores it: it counts only with a mod that reads it (LE-CODE, CTGP, Pulsar).',
   },
   GROUP: {
     prev: 'Groups that come before this one. The game uses them when a player drives backwards.',

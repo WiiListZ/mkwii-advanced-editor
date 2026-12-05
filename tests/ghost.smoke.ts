@@ -136,7 +136,10 @@ try {
   });
   const track = join(files, "Race", "Course", "beginner_course.szs");
   mkdirSync(join(files, "Race", "Course"), { recursive: true });
-  copyFileSync(join(game, "Race", "Course", "beginner_course.szs"), track);
+  // The staff ghost was driven on the game's own track: the original, also when the game folder's
+  // copy was edited (the editor keeps the original beside it as .bak).
+  const gameTrack = join(game, "Race", "Course", "beginner_course.szs");
+  copyFileSync(existsSync(gameTrack + ".bak") ? gameTrack + ".bak" : gameTrack, track);
   // With the game's Common.szs too, Kinoko works out the path the game drives the ghost on.
   copyFileSync(join(game, "Race", "Common.szs"), join(files, "Race", "Common.szs"));
   await clickButton("Watch in 3D (beta)");

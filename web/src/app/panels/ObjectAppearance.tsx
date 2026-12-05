@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Box, ImagePlus, Paintbrush } from "lucide-react";
+import { Box, ImagePlus, Paintbrush, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { editor } from "../editor";
@@ -66,7 +66,7 @@ export function ObjectAppearanceDialog({ objectId, close }: { objectId: number; 
                       value={texture} onChange={(e) => setChosen((old) => ({ ...old, [resource.name]: e.target.value }))}>
                       {resource.textures.map((t: any) => <option key={t.name} value={t.name}>{t.name} · {t.width}×{t.height}{/^lm_/i.test(t.name) ? " · light map" : ""}</option>)}
                     </SelectBox>
-                    <Button size="sm" variant="outline" disabled={!supported} onClick={() => editor.replaceObjectTexture(objectId, resource.name, texture)}>PNG…</Button>
+                    <Button size="sm" variant="outline" disabled={!supported} onClick={() => editor.replaceObjectTexture(objectId, resource.name, texture)} title="A PNG, or an animated GIF to play on the texture">PNG or GIF…</Button>
                   </div>
                 )}
                 {selected && <Button size="sm" variant="outline" className="w-full" disabled={!supported}
@@ -108,10 +108,10 @@ export function ObjectTextureEditorDialog({ objectId, resourceName, name, close 
           <div className="text-sm font-semibold">{resourceName}.brres · {name}</div>
           <p className="m-0 text-xs text-muted-foreground">Every instance of this object in this course uses this texture. Save texture applies the strokes to the track.</p>
         </div>
-        <Button size="sm" onClick={requestClose}>Done</Button>
+        <Button size="icon-sm" variant="ghost" className="shrink-0 self-start" title="Close" aria-label="Close" onClick={requestClose}><X /></Button>
       </div>
       {resource?.data ? <TexturePainter name={name} bytes={resource.data} tall originalKey={`${editor.doc.filePath || editor.doc.fileName}:${resourceName}:${name}`}
-        onPreview={noPreview} staged={staged} onDirtyChange={setDirty} /> : <p className="text-xs text-muted-foreground">The object resource is unavailable.</p>}
+        onPreview={noPreview} staged={staged} onDirtyChange={setDirty} animate={{ kind: "object", resource: resourceName }} saveAtBottom /> : <p className="text-xs text-muted-foreground">The object resource is unavailable.</p>}
     </div>
   );
 }

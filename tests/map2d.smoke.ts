@@ -20,7 +20,7 @@ try {
     worker.postMessage({ type: "start", token: "map2d-smoke", settingsDir: temp });
   });
   browser = await puppeteer.launch({
-    executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
     headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1600,950"],
   });
   const page = await browser.newPage();
@@ -35,9 +35,10 @@ try {
   const viewButtons = await page.evaluate(() => {
     const view = document.querySelector('[data-group="editor-view"]');
     const add = document.querySelector('[data-group="create"]');
-    return !!view && !!add && !!(view.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING);
+    // The toolbar has Add with the editing tools, then the 3D | 2D switch with the views.
+    return !!view && !!add && !!(add.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING);
   });
-  if (!viewButtons) throw new Error("2D/3D switch is not before Add in the toolbar");
+  if (!viewButtons) throw new Error("The 3D | 2D switch is not in the toolbar after Add");
   await page.click('[data-group="editor-view"] [aria-label="2D editor"]');
   if (!(await page.evaluate(() => (window as any).app.map2D))) throw new Error("2D view switch did not activate");
   await page.waitForSelector('[data-map2d] canvas[aria-label="2D track map"]');

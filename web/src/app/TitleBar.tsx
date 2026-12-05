@@ -395,6 +395,7 @@ export function TitleBar() {
             <MenubarItem onSelect={() => void versionNotes()}><ScrollText /> Release notes (version {APP_VERSION})</MenubarItem>
             {updates.status?.available && <MenubarItem onSelect={() => updates.showNotes({ version: updates.status?.version || "", title: updates.status?.title, notes: updates.status?.notes || "", url: updates.status?.url })}><Download /> Release notes of the update ({updates.status.version})</MenubarItem>}
             <MenubarSeparator />
+            <MenubarItem onSelect={() => void dialogs.open("welcome", {})}><Sparkles /> Welcome and what the editor does…</MenubarItem>
             <MenubarItem onSelect={() => api.openUrl(DISCORD_URL)}><DiscordIcon /> Discord server (help and questions)</MenubarItem>
             <MenubarItem onSelect={() => api.openUrl(REPO_URL)}><Github /> GitHub page</MenubarItem>
             <MenubarItem onSelect={() => api.openUrl(newIssueUrl())}><Bug /> Report an issue on GitHub…</MenubarItem>

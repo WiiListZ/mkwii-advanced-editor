@@ -781,7 +781,7 @@ export function TrackGeneratorDialog({ hasSzs, close }: { hasSzs: boolean; close
               </TabsContent>
               <TabsContent value="textures" className="mt-0 flex flex-col gap-3"><TrackTextures params={params} change={setParam} busy={setTextureBusy} textures={texturePreview.textures} /></TabsContent>
               <TabsContent value="race" className="mt-0 flex flex-col gap-3">
-                {num("laps", "Laps", 1, 9, 1, "Laps of a race (the game normally uses 3).")}
+                {num("laps", "Laps", 1, 9, 1, "Laps of a race. The original game always races 3: when another number is saved, the editor makes the game read it from the track (StaticR.rel, or the pieces of a Riivolution mod). LE-CODE, CTGP and Pulsar read it already.")}
                 <div className="flex flex-col gap-1.5">
                   <div className="flex flex-wrap items-center gap-1.5"><Button size="sm" variant="outline" onClick={() => chooseTool("shortcut")}><Route /> {params.shortcuts?.length ? "Add another shortcut (beta)" : "Draw a shortcut (beta)"}</Button><span className="text-xs text-muted-foreground" aria-live="polite">{params.shortcuts?.length || 0} drawn · {previewTrack?.shortcuts?.length || 0} on this track</span></div>
                   <p className="m-0 text-[11px] text-muted-foreground">Keep drawing to add more shortcuts, including overlapping ones or ones sharing an end. Each finished shortcut is added to the list below.</p>

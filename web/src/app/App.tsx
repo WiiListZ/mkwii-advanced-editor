@@ -5,6 +5,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Toaster } from "@/components/ui/sonner";
+import { useDialogStack } from "./dialogs-store";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { kclTypeOf } from "../../js/data/defs.js";
@@ -93,7 +94,7 @@ function AppContent() {
       <DialogHost />
       <BusyOverlay />
       <Tour />
-      <Toaster />
+      <AppToaster />
       <WindowResizeEdges />
     </TooltipProvider>
   );
@@ -253,3 +254,11 @@ function Tour() {
 
 // Selectors of the React layout for each tour step (same order as TOUR in help.js).
 const TOUR_TARGETS = ["[role=menubar]", "[data-group=transform]", "[data-group=create]", "[data-group=view]", "#sidebar-tabs [role=tablist]", "[data-panel-id=viewport]", "[data-panel-id=right]", "#statusbar"];
+
+// Notifications sit at the bottom right, beside the editor's own controls. While a window is open they
+// move to the top middle: at the bottom right they covered the window's Save and Apply buttons, and a
+// click on those then landed on the notification.
+function AppToaster() {
+  const open = useDialogStack().length > 0;
+  return <Toaster position={open ? "top-center" : "bottom-right"} />;
+}

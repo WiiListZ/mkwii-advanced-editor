@@ -52,6 +52,10 @@ await copyFile(join(root, "node_modules", "@breezystack", "lamejs", "LICENSE"), 
 await mkdir(join(dist, "pulsar"), { recursive: true });
 for (const f of await readdir(join(root, "vendor", "pulsar"))) await copyFile(join(root, "vendor", "pulsar", f), join(dist, "pulsar", f));
 
+// The welcome window's trailer: small screenshots of the editor (from docs/images, as WebP).
+await mkdir(join(dist, "welcome"), { recursive: true });
+for (const f of await readdir(join(root, "web", "welcome"))) await copyFile(join(root, "web", "welcome", f), join(dist, "welcome", f));
+
 const entries = await readdir(dist, { recursive: true });
 const files = (await Promise.all(entries.map(async (f) => (await stat(join(dist, f))).isFile() ? relative(dist, join(dist, f)).replace(/\\/g, "/") : null))).filter((f): f is string => !!f);
 const lines = [

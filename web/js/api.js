@@ -46,6 +46,8 @@ export const FILTERS = {
   kcl: [{ name: 'KCL collision', extensions: ['kcl'] }],
   obj: [{ name: 'Wavefront OBJ', extensions: ['obj'] }],
   png: [{ name: 'PNG image', extensions: ['png'] }],
+  // A texture: a still PNG, or a GIF whose frames become an animated texture.
+  textureImage: [{ name: 'PNG or animated GIF', extensions: ['png', 'gif'] }],
   model: [{ name: '3D model (BRRES / SZS / WLZ / WBZ / WU8 / OBJ)', extensions: ['brres', 'szs', 'wlz', 'wbz', 'wu8', 'obj'] }],
   brres: [{ name: 'BRRES model', extensions: ['brres'] }],
   glb: [{ name: 'glTF binary model with animations', extensions: ['glb'] }],
@@ -396,6 +398,9 @@ export const api = {
   async ghostCapture(action) { return action ? call('ghost-capture', { method: 'POST', query: { action } }) : call('ghost-capture'); },
   async dolphinStatus() { return call('dolphin'); },
   async launchDolphin() { return call('dolphin', { method: 'POST' }); },
+  // The Gecko code that makes the original game race the track's laps, in Dolphin's settings.
+  async lapCodeStatus() { return call('dolphin-lap-code'); },
+  async installLapCode() { return call('dolphin-lap-code', { method: 'POST' }); },
 
   async generatedMinimap(model) {
     if (!hasBackend) throw new Error('Rebuilding the minimap requires the desktop app');

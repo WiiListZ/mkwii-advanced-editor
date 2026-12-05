@@ -152,6 +152,12 @@ function locate(archive, wave) {
   return { file: f, waves, rwav: w };
 }
 
+// A wave's rate and loop, without decoding it.
+export function waveInfo(archive, wave) {
+  const { rwav } = locate(archive, wave), w = rwavInfo(archive.r, rwav.at);
+  return { sampleRate: w.sampleRate, loop: w.loop };
+}
+
 // PCM of a wave: { sampleRate, loop, loopStart (samples), channels: Int16Array[] }.
 export function readWave(archive, wave) {
   const { rwav } = locate(archive, wave);
@@ -235,6 +241,28 @@ export function replaceWave(archive, wave, pcm, { loop = null, loopStart = 0 } =
   return rebuild(archive, new Map([[wave.fileId, newRwar]]));
 }
 
+// Turns a wave's loop on or off and moves its start (in samples), keeping its audio as it is (no new
+// encoding): the RWAV's loop flag and start change, and for DSP-ADPCM each channel's loop context
+// (the frame header and the two decoded samples before the start) is set again from its own data.
+// Returns the whole new BRSAR; every copy of the wave archive is updated.
+export function setWaveLoop(archive, wave, loop, loopStart = 0) {
+  const { file, waves, rwav } = locate(archive, wave);
+  const r = archive.r, w = rwavInfo(r, rwav.at), adpcm = w.format === 2;
+  const samples = adpcm ? nibblesToSamples(w.loopEnd + 1) : w.loopEnd + 1;
+  const start = loop ? Math.round(loopStart) : 0;
+  if (!Number.isFinite(start) || start < 0 || start >= samples) throw new Error('The loop start must be inside the sound');
+  const out = r.d.slice(rwav.at, rwav.at + rwav.size), v = new DataView(out.buffer), at = (o) => o - rwav.at;
+  out[at(w.wi) + 1] = loop ? 1 : 0;
+  v.setUint32(at(w.wi) + 8, adpcm ? samplesToNibbles(start) : start);
+  if (adpcm) for (const ch of w.channels) {
+    const decoded = start > 0 ? decodeDSP(archive.data, ch.dataAt, start, ch.coefs) : null;
+    v.setUint16(at(ch.adpcm) + 0x28, archive.data[ch.dataAt + Math.floor(start / 14) * 8] ?? 0);
+    v.setInt16(at(ch.adpcm) + 0x2a, start > 0 ? decoded[start - 1] : 0);
+    v.setInt16(at(ch.adpcm) + 0x2c, start > 1 ? decoded[start - 2] : 0);
+  }
+  return rebuild(archive, new Map([[wave.fileId, buildRWAR(r, file.waveAt, waves, wave.wave, out)]]));
+}
+
 // Lays the FILE area out again (groups in their original order: files, then wave archives),
 // with some wave archives replaced, and patches the offsets and sizes in INFO and the header.
 function rebuild(archive, newWaves) {
@@ -303,4 +331,87 @@ export function soundBank(archive, index) {
   if (!sound || sound.type !== 1) return null;
   const r = archive.r, base = r.u32(0x18) + 8, info = base + r.u32(sound.entry + 0x18 + 4);
   return archive.banks[r.u32(info + 4)] ?? null;
+}
+
+// ---- A sound played in place of another ----------------------------------------------------------
+// The groups of files the game loads in every race, whatever the track: a sound whose files are all
+// in them can be played by a track's object. (Each track loads its own group too, and the emitters'
+// GRP_RAIL_* when they are there, but those are not loaded everywhere.)
+export const RACE_GROUPS = ['GRP_RACE'];
+
+// The files a sound needs: its sequence and its bank's, or its wave sound file.
+export function soundFiles(archive, index) {
+  const sound = archive.sounds[index];
+  if (!sound) return [];
+  const bank = sound.type === 1 ? soundBank(archive, index) : null;
+  return [sound.fileId, ...(bank ? [bank.fileId] : [])];
+}
+
+// The group a track's slot loads (e.g. GRP_GP_N_BEGINNER for beginner_course.szs), by the track's
+// file name, or null for a name that is not one of the game's tracks.
+export function trackSoundGroup(archive, fileName) {
+  const base = String(fileName || '').split(/[\\/]/).pop().toLowerCase().replace(/\.szs$/, '').replace(/_d$/, '');
+  if (!base) return null;
+  const nameOf = (g) => {
+    let m = /^GRP_GP_N_(\w+)$/.exec(g);
+    if (m) return `${m[1]}_course`;
+    m = /^GRP_BTL_N_(\w+)$/.exec(g);
+    if (m) return `${m[1]}_battle`;
+    m = /^GRP_(?:GP|BTL)_R_(GC|DS|SFC|64|GBA)_(\w+)$/.exec(g);
+    if (m) return `old_${m[2] === 'HEIHO' ? 'heyho' : m[2]}_${m[1]}`;
+    return '';
+  };
+  return archive.groups.find((g) => nameOf(g.name).toLowerCase() === base)?.name || null;
+}
+
+// Why a sound cannot be played in a race (a sentence), or null when it can: its files must all be in
+// a group loaded in every race, or in one of `loaded` (the track slot's own group).
+export function raceSoundProblem(archive, index, loaded = []) {
+  const sound = archive.sounds[index];
+  if (!sound || (sound.type !== 1 && sound.type !== 3)) return 'Only sound effects (sequences and waves) can be played by an object';
+  if (sound.type === 1 && !soundBank(archive, index)) return 'Its instrument bank was not found';
+  for (const fileId of soundFiles(archive, index)) {
+    const groups = (archive.files[fileId]?.positions || []).map((p) => archive.groups[p.group]?.name);
+    if (groups.some((g) => RACE_GROUPS.includes(g) || loaded.includes(g))) continue;
+    return `Its ${fileId === sound.fileId ? 'sound file is' : 'instrument bank is'} loaded only with ${groups.length ? groups.slice(0, 3).join(', ') + (groups.length > 3 ? '…' : '') : 'no group'}, not in a race of this track`;
+  }
+  return null;
+}
+
+// What a sound entry plays: its file, type and detail reference (INFO entry +4, +0x16, +0x18..+0x1F).
+const soundTarget = (archive, sound) => {
+  const r = archive.r;
+  return `${r.u32(sound.entry + 4)}:${r.u8(sound.entry + 0x16)}:${r.u32(sound.entry + 0x18)}:${r.u32(sound.entry + 0x1c)}`;
+};
+
+// The other sound a sound now plays (after redirectSound), or null when it plays its own.
+export function soundPlayedBy(archive, index) {
+  const sound = archive.sounds[index];
+  if (!sound) return null;
+  const target = soundTarget(archive, sound);
+  return archive.sounds.find((s) => s !== sound && s.name && soundTarget(archive, s) === target) || null;
+}
+
+// The BRSAR with sound `index` playing what sound `source` plays: its file, type, detail (sequence and
+// bank, or wave) and volume are copied into the entry; its name, player, 3D settings and the rest stay,
+// so whatever plays it by name or ID (an object of a track) plays the other sound. In place: nothing
+// moves. `source` may also be { fileId, type, ref: [u32, u32], volume } from another copy of the archive.
+export function redirectSound(data, index, source) {
+  const archive = parseBRSAR(data), sound = archive.sounds[index];
+  if (!sound) throw new Error(`Sound ${index} not found`);
+  if (typeof source === 'number' && !archive.sounds[source]) throw new Error(`Sound ${source} not found`);
+  const from = typeof source === 'number' ? soundEntryTarget(archive, source) : source;
+  const out = data.slice(), view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  view.setUint32(sound.entry + 4, from.fileId);
+  out[sound.entry + 0x14] = from.volume;
+  out[sound.entry + 0x16] = from.type;
+  view.setUint32(sound.entry + 0x18, from.ref[0]);
+  view.setUint32(sound.entry + 0x1c, from.ref[1]);
+  return out;
+}
+
+// What a sound entry plays, to be put back with redirectSound (e.g. read from the original archive).
+export function soundEntryTarget(archive, index) {
+  const r = archive.r, e = archive.sounds[index].entry;
+  return { fileId: r.u32(e + 4), type: r.u8(e + 0x16), ref: [r.u32(e + 0x18), r.u32(e + 0x1c)], volume: r.u8(e + 0x14) };
 }

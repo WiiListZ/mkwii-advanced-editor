@@ -3,7 +3,7 @@
 
 import { ambientSoundOf, ambientSoundSamples } from "../../js/data/ambient-sounds.js";
 import { effectObjectFiles, effectObjectOf, objectEffectFiles } from "../../js/data/effect-objects.js";
-import { parseBRSAR } from "../../js/formats/brsar.js";
+import { parseBRSAR, raceSoundProblem, redirectSound, soundEntryTarget, trackSoundGroup } from "../../js/formats/brsar.js";
 import * as THREE from "three";
 import { toast } from "sonner";
 import { api, FILTERS, hasBackend, startupFile, startupCreate, startupDocument, startupGhost, startupView } from "../../js/api.js";
@@ -27,11 +27,15 @@ import { DIFFERENCE_COLOURS } from "./dialogs/TrackCompareDialog";
 import { kartArchiveName } from "../../js/editor/kart-archives.js";
 import { applyCHRFrame, bindCHR, cloneModel } from "../../js/editor/brresmodel.js";
 import { primitiveOBJ, primitiveSpec } from "../../js/editor/primitives.js";
+import { frameStarts, frameTextureNames, patternWithFrames, textureLayers } from "../../js/editor/animated-texture.js";
+import { LAP_PATCH_PARTS, lapPatchFiles, lapPatchParts, lapPatchState, setLapPatch } from "../../js/editor/lap-patch.js";
+import { writePAT0 } from "../../js/formats/pat0.js";
+import { objectTextureAnimationPlayback } from "../../js/data/object-texture-animations.js";
 import { PRIMITIVE_STORE_PATH, composeMove, editTriangles, entryCollision, matchTrianglePairs, matchTriangles, moveTriangles, nextPrimitiveId, partsBox, placedTriangles, placementMatrix, primitiveName, primitiveOfPart, readPrimitiveStore, standPoint, writePrimitiveStore } from "../../js/editor/primitive-store.js";
 import { parseKCL, buildKCL, patchKCLFlags } from "../../js/formats/kcl.js";
 import { GATE_TYPES, gateAcross, gatePair, routeDirection } from "../../js/editor/trigger-gate.js";
 import { parseOBJ, kclToOBJ, modelToOBJ } from "../../js/formats/obj.js";
-import { clearBRRESPolygon, isBRRES, parseBRRES, polygonPieces, resetPieceMemory, replaceBRRESTexture, restBRRESPartsOnPoint, setCHR0Loop, transformBRRESPart, translateBRRESPart } from "../../js/formats/brres.js";
+import { DIRECT_FORMATS, clearBRRESPolygon, isBRRES, parseBRRES, polygonPieces, resetPieceMemory, replaceBRRESTexture, restBRRESPartsOnPoint, setCHR0Loop, textureLevelsSize, transformBRRESPart, translateBRRESPart, writeTEX0 } from "../../js/formats/brres.js";
 import { BrresModelBuilder, mainModel } from "../../js/editor/brresmodel.js";
 import { BUILTIN_OBJECTS, KCL_TYPES, OBJECT_DISPLAY, OBJECT_INFO, TRACK_NAMES, makeFlag, objectDisplayY, parseObjFlow, trackKind, trackLabel } from "../../js/data/defs.js";
 import { collisionDocumentation, defaultCollisionDocumentation, parseCollisionDocumentation, useDefaultCollisionDocumentation } from "../../js/data/collision-documentation.js";
@@ -120,6 +124,9 @@ export function applyUiFont(font: Settings["uiFont"]) {
 }
 
 export const hex = (v: number, pad = 4) => "0x" + (v >>> 0).toString(16).toUpperCase().padStart(pad, "0");
+
+// Where a texture is, for its animation: the course model, the sky, an object, or another model.
+export type TextureTarget = "course" | "sky" | "object" | "model";
 
 export class Editor {
   private diskVersion: { path: string; data: Uint8Array } | null = null;
@@ -450,7 +457,11 @@ export class Editor {
       else if (s.commonPath) { this.commonPath = s.commonPath; await this.loadCommonFrom(s.commonPath, true); }
       this.loadLibrary();
       this.refreshWorkspaceInfo();
-      if (!s.tourDone) setTimeout(() => { this.tourActive = true; this.bump("ui"); }, 700);
+      // A new user: the welcome window first (what the editor is, a trailer, Discord), then the tour.
+      if (!s.tourDone) setTimeout(async () => {
+        if (!s.welcomeDone && !startupFile) { await dialogs.open("welcome", {}); this.saveSettings({ welcomeDone: true }); }
+        this.tourActive = true; this.bump("ui");
+      }, 700);
       if (startupFile) {
         await this.openPath(startupFile);
         if (startupGhost) {
@@ -1113,6 +1124,9 @@ export class Editor {
         this.addRecent(d.filePath);
         this.bump("doc");
         toast.success(`Saved ${d.fileName}`, { description: hasBackend ? `${path}${result?.backup ? " · Original kept as .bak" : ""}` : undefined, duration: 8000 });
+        // Laps other than 3: the game is made to race them (see ensureLapSupport).
+        const laps = d.kmp.STGI[0]?.laps;
+        if (laps !== undefined && laps !== 3) void this.ensureLapSupport(laps).catch((e: any) => console.warn("Laps support", e));
         return true;
       } catch (e: any) {
         console.error(e);
@@ -1173,21 +1187,17 @@ export class Editor {
     const node = this.doc.szs && findFile(this.doc.szs, "course_model.brres");
     const tex = this.selectedModelTextures().find((t: any) => t.name === textureName);
     if (!node || !tex) return toast.error("Select a track model texture first");
-    const file = await api.openFile(FILTERS.png, `Choose PNG for ${textureName}`);
+    const file = await api.openFile(FILTERS.textureImage, `Choose a PNG or an animated GIF for ${textureName}`);
     if (!file) return;
     try {
-      const bitmap = await createImageBitmap(new Blob([file.data], { type: "image/png" }));
-      const canvas = document.createElement("canvas");
-      canvas.width = tex.width; canvas.height = tex.height;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) throw new Error("Canvas is unavailable");
-      ctx.drawImage(bitmap, 0, 0, tex.width, tex.height);
-      bitmap.close();
-      const rgba = ctx.getImageData(0, 0, tex.width, tex.height).data;
-      const next = replaceBRRESTexture(node.data, textureName, rgba);
-      this.doc.change(`Replace texture ${textureName}`, () => { node.data = next; }, { structural: false });
+      const result = await this.textureFromImage(node.data, tex, file, "course");
+      if (!result) return;
+      this.doc.change(`${result.animated ? "Animate" : "Replace"} texture ${textureName}`, () => { node.data = result.data; }, { structural: !!result.animated });
       this.doc.emit("model");
-      toast.success(`Texture ${textureName} replaced`, { description: "The PNG is stored in course_model.brres. Save the SZS to keep it." });
+      if (result.animated) await this.assets?.setTrack(this.doc.szs);
+      toast.success(`Texture ${textureName} ${result.animated ? "animated" : "replaced"}`, { description: result.animated
+        ? `${result.animated} frames, played by the course model's texture-swap animation "course". Save the SZS to keep it.`
+        : "The image is stored in course_model.brres. Save the SZS to keep it." });
     } catch (e: any) { toast.error("Could not replace the texture", { description: e.message }); }
   }
 
@@ -1232,20 +1242,115 @@ export class Editor {
     const resource = this.objectAppearanceResources(objectId).find((r: any) => r.name === resourceName);
     const tex = resource?.textures.find((t: any) => t.name === textureName);
     if (!resource?.data || !tex) return toast.error("Object texture unavailable");
-    const file = await api.openFile(FILTERS.png, `Choose PNG for ${textureName}`);
+    const file = await api.openFile(FILTERS.textureImage, `Choose a PNG or an animated GIF for ${textureName}`);
     if (!file) return;
     try {
-      const bitmap = await createImageBitmap(new Blob([file.data], { type: "image/png" }));
-      const canvas = document.createElement("canvas");
-      canvas.width = tex.width; canvas.height = tex.height;
-      const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      if (!ctx) throw new Error("Canvas is unavailable");
-      ctx.drawImage(bitmap, 0, 0, tex.width, tex.height);
-      bitmap.close();
-      const next = replaceBRRESTexture(resource.data, textureName, ctx.getImageData(0, 0, tex.width, tex.height).data);
-      this.doc.changeArchiveFile(`Replace ${resourceName} texture ${textureName}`, resource.path, next);
-      toast.success(`${textureName} updated in this track`, { description: "Save the course SZS to keep the change." });
+      const result = await this.textureFromImage(resource.data, tex, file, "object", resourceName);
+      if (!result) return;
+      this.doc.changeArchiveFile(`${result.animated ? "Animate" : "Replace"} ${resourceName} texture ${textureName}`, resource.path, result.data);
+      const notPlayed = result.animated && result.playback !== "plays";
+      (notPlayed ? toast.warning : toast.success)(`${textureName} ${result.animated ? "animated" : "updated"} in this track`, { description: !result.animated
+        ? "Save the course SZS to keep the change."
+        : notPlayed ? `${result.animated} frames are in ${resourceName}.brres, but the game does not play a texture animation on this object: in a race it shows the first frame. Save the course SZS to keep the change.`
+        : `${result.animated} frames, played by the texture-swap animation named after its model, as this object's own animations are. Save the course SZS to keep the change.` });
     } catch (e: any) { toast.error("Could not replace the object texture", { description: e.message }); }
+  }
+
+  // The frames of an image at a texture's size: one for a PNG (or a still GIF), every frame of an
+  // animated GIF with how long each shows (ms).
+  async decodeImageFrames(file: { data: Uint8Array; path?: string }, width: number, height: number) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw new Error("Canvas is unavailable");
+    const pixels = (source: CanvasImageSource) => { ctx.clearRect(0, 0, width, height); ctx.drawImage(source, 0, 0, width, height); return ctx.getImageData(0, 0, width, height).data; };
+    const gif = file.data[0] === 0x47 && file.data[1] === 0x49 && file.data[2] === 0x46;
+    const Decoder = (globalThis as any).ImageDecoder;
+    if (gif && Decoder) {
+      const decoder = new Decoder({ data: file.data, type: "image/gif" });
+      try {
+        await decoder.tracks.ready;
+        const count = decoder.tracks.selectedTrack?.frameCount || 1;
+        if (count > 512) throw new Error(`This GIF has ${count} frames; 512 at most`);
+        const frames: Uint8ClampedArray[] = [], durations: number[] = [];
+        for (let i = 0; i < count; i++) {
+          const { image } = await decoder.decode({ frameIndex: i });
+          frames.push(pixels(image));
+          durations.push((image.duration ?? 0) / 1000);
+          image.close();
+        }
+        return { frames, durations };
+      } finally { decoder.close(); }
+    }
+    const bitmap = await createImageBitmap(new Blob([file.data as BlobPart], { type: gif ? "image/gif" : "image/png" }));
+    try { return { frames: [pixels(bitmap)], durations: [0] }; } finally { bitmap.close(); }
+  }
+
+  // A texture of a BRRES from an image file. An animated GIF asks for its speed, then its first frame
+  // takes the texture's place, its other frames become textures "<name>_f1"… and a texture-swap
+  // animation (PAT0) shows them in turn on every layer that uses the texture: "course" for the course
+  // model, named after each model otherwise (as the game names them). Returns the new BRRES and how
+  // many frames it animates (0 for a still image), or null when cancelled.
+  // The same for a texture known by name (the texture editors): null when cancelled or not a BRRES texture.
+  async animatedTextureFromImage(brres: Uint8Array, textureName: string, file: { data: Uint8Array; path?: string }, kind: TextureTarget, resourceName = "") {
+    const tex = parseBRRES(brres).textures.get(textureName);
+    if (!tex) throw new Error(`Texture ${textureName} not found`);
+    return this.textureFromImage(brres, tex, file, kind, resourceName);
+  }
+
+  // How many frames an image file has (1 for a PNG).
+  async imageFrameCount(file: { data: Uint8Array }) {
+    const gif = file.data[0] === 0x47 && file.data[1] === 0x49 && file.data[2] === 0x46, Decoder = (globalThis as any).ImageDecoder;
+    if (!gif || !Decoder) return 1;
+    const decoder = new Decoder({ data: file.data, type: "image/gif" });
+    try { await decoder.tracks.ready; return decoder.tracks.selectedTrack?.frameCount || 1; } finally { decoder.close(); }
+  }
+
+  private async textureFromImage(brres: Uint8Array, tex: any, file: { data: Uint8Array; path?: string }, kind: TextureTarget, resourceName = "") {
+    const decoded = await this.decodeImageFrames(file, tex.width, tex.height);
+    let { frames, durations } = decoded;
+    if (frames.length === 1) return { data: replaceBRRESTexture(brres, tex.name, frames[0]) as Uint8Array, animated: 0, playback: "plays" };
+    const format = DIRECT_FORMATS.includes(tex.format) ? tex.format : 5;
+    const levels = Math.max(1, tex.mipmaps || 1);
+    const parsed = parseBRRES(brres);
+    const main = kind === "course" ? mainModel(parsed, "course") : kind === "sky" ? mainModel(parsed, "vrcorn") : null;
+    const models = (main ? [main] : parsed.models).filter(Boolean)
+      .map((model: any) => ({ model, layers: textureLayers(model, tex.name) })).filter((m: any) => m.layers.length);
+    if (!models.length) throw new Error(`No material of the model shows ${tex.name}`);
+    // The animations it goes into, and whether the game plays them: the course model's "course" and
+    // the sky's "vrcorn" always; an object's named after its model when its code plays texture
+    // animations (as its own file in the game has them); another model's own looping animations,
+    // which the game plays when it plays them (none: it will not play).
+    const looping = [...parsed.pat.values()].filter((p: any) => p.loop && p.frames > 1).map((p: any) => p.name as string);
+    const targets = (model: any): string[] => kind === "course" ? ["course"] : kind === "sky" ? ["vrcorn"]
+      : kind === "model" && looping.length ? looping : [model.name];
+    const playback = kind === "course" ? { status: "plays", animations: ["course"], where: "" }
+      : kind === "sky" ? { status: "plays", animations: ["vrcorn"], where: "" }
+      : kind === "model" ? { status: looping.length ? "plays" : "none", animations: looping.length ? looping : [...parsed.pat.keys()] as string[], where: "" }
+      : objectTextureAnimationPlayback(resourceName, models.map((m: any) => m.model.name));
+    const choice = await dialogs.open<any>("animatedTexture", { texture: tex.name, width: tex.width, height: tex.height, frames, durations,
+      frameBytes: textureLevelsSize(tex.width, tex.height, format, levels), playback: { ...playback, kind, resource: resourceName } });
+    if (!choice) return null;
+    if (choice.still) return { data: replaceBRRESTexture(brres, tex.name, frames[0]) as Uint8Array, animated: 0, playback: playback.status };
+    // The frames kept in the window (reduced, trimmed, or of another GIF).
+    ({ frames, durations } = choice);
+    // Frames of an earlier image on this texture are written again or removed.
+    const own = { test: (name: string) => name.startsWith(`${tex.name}_f`) && /^\d+(_\d+)?$/.test(name.slice(tex.name.length + 2)) };
+    const taken = new Set([...parsed.textures.keys()].filter((name: string) => !own.test(name)));
+    const names = frameTextureNames(tex.name, frames.length, taken);
+    const changes: { folder: string; name: string; data: Uint8Array | null }[] = [];
+    for (let i = 1; i < frames.length; i++) changes.push({ folder: "Textures(NW4R)", name: names[i], data: writeTEX0(names[i], frames[i], tex.width, tex.height, format, levels) });
+    for (const name of parsed.textures.keys()) if (own.test(name) && !names.includes(name)) changes.push({ folder: "Textures(NW4R)", name, data: null });
+    const timing = frameStarts(durations, choice.speed);
+    // Several models may go into one animation: each adds its layers to what the others wrote.
+    const written = new Map<string, any>();
+    for (const { model, layers } of models) for (const name of targets(model)) {
+      written.set(name, patternWithFrames(written.get(name) || parsed.pat.get(name) || null, name, layers, names, timing));
+    }
+    for (const [name, animation] of written) changes.push({ folder: "AnmTexPat(NW4R)", name, data: writePAT0(animation) });
+    const first = replaceBRRESTexture(brres, tex.name, frames[0]) as Uint8Array;
+    const data = await this.withBusy(`Writing ${frames.length} frames of ${tex.name}…`, () => api.changeBRRESResources(first, changes)) as Uint8Array;
+    return { data, animated: frames.length, playback: playback.status };
   }
 
   commitObjectTexture(objectId: number, resourceName: string, textureName: string, rgba: Uint8ClampedArray) {
@@ -1265,9 +1370,21 @@ export class Editor {
   saveCourseModelBytes(textureName: string, bytes: Uint8Array) {
     const node = this.doc.szs && findFile(this.doc.szs, "course_model.brres");
     if (!node) return false;
-    this.doc.change(`Paint texture ${textureName}`, () => { node.data = bytes; }, { structural: false });
+    const animated = this.texturePatternsChanged(node.data, bytes);
+    this.doc.change(`Paint texture ${textureName}`, () => { node.data = bytes; }, { structural: animated });
     this.doc.emit("model");
+    // New textures and texture-swap animations (an animated GIF): the 3D view loads the model again.
+    if (animated) void this.assets?.setTrack(this.doc.szs);
     return true;
+  }
+
+  // Whether a BRRES gained or changed textures or texture-swap animations, not only pixels.
+  private texturePatternsChanged(before: Uint8Array, after: Uint8Array) {
+    try {
+      const a = parseBRRES(before), b = parseBRRES(after);
+      const key = (p: any) => [...p.textures.keys(), "|", ...[...p.pat.values()].map((x: any) => `${x.name}:${x.frames}`)].join(",");
+      return key(a) !== key(b);
+    } catch { return false; }
   }
 
   saveObjectResourceBytes(objectId: number, resourceName: string, textureName: string, bytes: Uint8Array) {
@@ -1280,7 +1397,9 @@ export class Editor {
   saveSkyBytes(textureName: string, bytes: Uint8Array) {
     const sky = this.skyResource();
     if (!sky) return false;
+    const animated = !!sky.data && this.texturePatternsChanged(sky.data, bytes);
     this.doc.changeArchiveFile(`Paint sky texture ${textureName}`, sky.path, bytes);
+    if (animated) void this.assets?.setTrack(this.doc.szs);
     return true;
   }
 
@@ -1351,7 +1470,26 @@ export class Editor {
   }
 
   // ---- Ghost preview: this window shows only the track and the ghost ------------------------------
-  ghostView: { ghost: any; drive: any; kart: any; check?: any } | null = null;
+  ghostView: { ghost: any; drive: any; kart: any; check?: any; lift?: { path: any; y: number } } | null = null;
+
+  // How far up the game's path is moved for the model to stand on the road. The path is the kart's
+  // body position, and the model's base is taken 55 below it (ghost-drive.js); how far the body
+  // really rides above the road depends on the vehicle (on a Standard Kart the base came out about 18
+  // under the road). Measured once per path: the median of the gap on frames on the ground.
+  private ghostLift(drive: any) {
+    const heights = this.doc.heights;
+    if (!drive.recorded || !heights) return 0;
+    const gaps: number[] = [], step = Math.max(1, Math.floor(drive.total / 400));
+    for (let f = 0; f < drive.total; f += step) {
+      const pose = ghostPoseAt(drive, f);
+      if (pose.airborne) continue;
+      const [x, y, z] = pose.position, road = heights.groundBelow(x, z, y, 120);
+      if (road != null && Math.abs(road - y) < 120) gaps.push(road - y);
+    }
+    if (gaps.length < 20) return 0;
+    gaps.sort((a, b) => a - b);
+    return Math.max(-60, Math.min(60, gaps[Math.floor(gaps.length / 2)]));
+  }
   comparison: { result: any; label: string; places: any[]; index: number; group: THREE.Group } | null = null;
 
   // From the ghost editor: the track of the ghost's position, in a window of its own.
@@ -1595,10 +1733,20 @@ export class Editor {
     if (!state || !vp) return;
     const pose = ghostPoseAt(state.drive, frame);
     const { kart } = state;
+    if (state.lift?.path !== state.drive.recorded) state.lift = { path: state.drive.recorded, y: this.ghostLift(state.drive) };
     kart.rotation.set(...(pose.rotation as [number, number, number]), "YXZ");
     // It turns about its middle, not about the point between its wheels.
     const middle = new THREE.Vector3(0, 70, 0);
     kart.position.set(...(pose.position as [number, number, number])).add(middle).sub(middle.clone().applyEuler(kart.rotation));
+    kart.position.y += state.lift?.y || 0;
+    // On the ground the model stands on the road. The path is the game's body position, which sinks on
+    // its suspension (landings, bumps): in the game the wheels stay on the road, here they are part of
+    // the model and would go under it, with the driver.
+    if (!pose.airborne && this.doc.heights) {
+      // The road it sank into: the highest driveable surface up to 120 above the model's base.
+      const road = this.doc.heights.groundBelow(kart.position.x, kart.position.z, kart.position.y, 120);
+      if (Number.isFinite(road) && road > kart.position.y) kart.position.y = road;
+    }
     const flames = kart.userData.boostFlames;
     if (flames) {
       flames.visible = pose.boost > 0;
@@ -1942,6 +2090,83 @@ export class Editor {
     return root ? winPath(root, ...parts) : "";
   }
   workspaceInfo: { common: boolean; tracks: number; ui: boolean; music: number; soundArchive: boolean } | null = null;
+
+  // The laps patch as Riivolution pieces (lap-patch.js), for a game folder without rel/StaticR.rel
+  // to change: its .bin files beside the workspace, which "Generate from this workspace" puts in a mod.
+  lapPatchFolder() {
+    const root = this.riivolutionWorkspace?.sdRoot || this.workspace();
+    return root ? winPath(root, "..", "editor-patches", "laps") : "";
+  }
+  // The pieces' files (the same in every region), with the places of `parts` (the PAL ones by default).
+  async writeLapPatchFiles(parts: any[] = LAP_PATCH_PARTS) {
+    const folder = this.lapPatchFolder();
+    if (!folder) throw new Error("Choose the game folder first (Settings › Game files)");
+    for (const f of lapPatchFiles()) await api.writeFile(winPath(folder, f.name), f.bytes);
+    return parts.map((p: any) => ({ ...p, path: winPath(folder, p.name) }));
+  }
+  // The pieces for the game folder's own StaticR.rel, of whatever region it is: { region, parts }.
+  async workspaceLapParts() {
+    const path = this.workspacePath("rel", "StaticR.rel");
+    if (!path) return null;
+    try { return lapPatchParts(new Uint8Array((await api.readPath(path)).data)); } catch { return null; }
+  }
+  async lapPatchFilesReady() {
+    const folder = this.lapPatchFolder();
+    if (!folder) return false;
+    return (await Promise.all(lapPatchFiles().map((f: any) => api.exists(winPath(folder, f.name))))).every(Boolean);
+  }
+  // A mod engine of the workspace that races each track's laps by itself: Pulsar (its
+  // LoadCustomLapCount sets the race's laps from the KMP's STGI) or LE-CODE (which reads the STGI lap
+  // counter, as Wiimm's KMP guide says). Found by its files: Pulsar's .pul binaries (Binaries/*.pul,
+  // or .pul files named in the Riivolution XML), LE-CODE's lecode-*.bin.
+  async lapModEngine(): Promise<"pulsar" | "lecode" | ""> {
+    const text = this.settings.riivolutionXml ? await api.readPath(this.settings.riivolutionXml).then((f: any) => new TextDecoder().decode(f.data)).catch(() => "") : "";
+    if (/\.pul\b/i.test(text)) return "pulsar";
+    if (/lecode|le-code/i.test(text)) return "lecode";
+    const roots = [this.riivolutionWorkspace?.sdRoot, this.workspace(), this.workspace() && winPath(this.workspace(), "..")].filter(Boolean) as string[];
+    for (const root of roots) {
+      const pul: string[] = await api.listDir(winPath(root, "Binaries"), ["pul"]).catch(() => []);
+      if (pul.length) return "pulsar";
+      for (const folder of [root, winPath(root, "rel")]) {
+        const bins: string[] = await api.listDir(folder, ["bin"]).catch(() => []);
+        if (bins.some((name) => /(^|[\\/])lecode-[^\\/]*\.bin$/i.test(name))) return "lecode";
+      }
+    }
+    return "";
+  }
+
+  // A track with laps other than 3 is raced with them, without asking: nothing to do under Pulsar or
+  // LE-CODE, which read them; the game folder's StaticR.rel is patched (a .bak copy of it kept) when it
+  // is the original; without a StaticR.rel, the patch's pieces for Riivolution are written once (and
+  // the person is told, as they then go through a Riivolution mod). Returns what it found or did.
+  private lapSupportChecked = "";
+  async ensureLapSupport(laps: number, { tell = true } = {}): Promise<"engine" | "patched" | "pieces" | "pieces-ready" | "unknown" | "none" | "skip"> {
+    if (!hasBackend || laps === 3 || !this.workspace()) return "skip";
+    if (await this.lapModEngine()) return "engine";
+    const state = await this.workspaceLapPatchState();
+    if (state === "patched") return "patched";
+    if (state === "original") {
+      const path = this.workspacePath("rel", "StaticR.rel");
+      const data = new Uint8Array((await api.readPath(path)).data);
+      await api.writeFile(path, setLapPatch(data, true), { backup: true, edited: true });
+      return "patched";
+    }
+    if (state === "missing") {
+      if (await this.lapPatchFilesReady()) return "pieces-ready";
+      await this.writeLapPatchFiles();
+      if (tell && this.lapSupportChecked !== "pieces") toast.warning("The laps come with a patch for Riivolution", { description: "This game folder has no rel/StaticR.rel to change: the editor wrote the laps patch (getlapcount.bin, coursemap.bin), pieces of code that Riivolution writes into the game's StaticR.rel. Generate from this workspace in the Riivolution creator puts them in the mod, for Mario Kart Wii PAL only.", duration: 12000 });
+      this.lapSupportChecked = "pieces";
+      return "pieces";
+    }
+    return "unknown";
+  }
+
+  // Whether the game folder's own StaticR.rel carries the laps patch.
+  async workspaceLapPatchState() {
+    const path = this.workspacePath("rel", "StaticR.rel");
+    if (!path) return "missing";
+    try { return lapPatchState(new Uint8Array((await api.readPath(path)).data)); } catch { return "missing"; }
+  }
 
   async refreshWorkspaceInfo() {
     const root = this.workspace();
@@ -2325,11 +2550,50 @@ export class Editor {
 
   // Places one of the game's ambient sound emitters (river, waterfall, sea, audience…) at a point;
   // it gets its own route, as every sound emitter needs one.
+  // Any other sound of the game is placed through one of them: the emitter's sound in revo_kart.brsar
+  // is pointed at the chosen one (for every track that has this emitter).
   async addAmbientSound(point: number[]) {
-    const objectId = await dialogs.open("ambientSound", {}) as number | null;
-    if (objectId == null) return;
+    const chosen = await dialogs.open("ambientSound", {}) as number | { objectId: number; sound: number; name: string } | null;
+    if (chosen == null) return;
+    const objectId = typeof chosen === "number" ? chosen : chosen.objectId;
+    if (typeof chosen === "object") {
+      try { await this.redirectAmbientSound(objectId, chosen.sound); }
+      catch (e: any) { return toast.error("Could not change the emitter's sound", { description: e.message }); }
+    }
     this.ops.add("GOBJ", point, { objectId });
-    toast.success("Sound added", { description: "Its route is selected with it in Routes: stretch it along the place the sound comes from. Save the SZS to keep it." });
+    toast.success("Sound added", { description: `${typeof chosen === "object" ? `The ${ambientSoundOf(objectId)?.label.toLowerCase()} emitter now plays ${chosen.name} (revo_kart.brsar was saved, with a .bak copy of the original). ` : ""}Its route is selected with it in Routes: stretch it along the place the sound comes from. Save the SZS to keep it.` });
+  }
+
+  // The track slot's own sound group (beginner_course.szs → GRP_GP_N_BEGINNER), loaded with it.
+  trackSoundGroup(archive: any): string | null { return trackSoundGroup(archive, this.doc.fileName || this.doc.filePath || ""); }
+
+  // Points an ambient emitter's sound at another sound of revo_kart.brsar and saves the file (keeping a
+  // .bak of the original the first time). Returns the new archive bytes.
+  async redirectAmbientSound(objectId: number, soundIndex: number): Promise<Uint8Array> {
+    const ambient = ambientSoundOf(objectId), path = this.workspacePath("sound", "revo_kart.brsar");
+    if (!ambient || !path) throw new Error("Choose the game folder first (Settings › Game files)");
+    const file = await api.readPath(path), archive = parseBRSAR(await api.decodeArchiveBytes(file.data, file.path));
+    const index = archive.sounds.findIndex((s: any) => s.name === ambient.sound);
+    if (index < 0) throw new Error(`${ambient.sound} was not found in revo_kart.brsar`);
+    const problem = raceSoundProblem(archive, soundIndex, [this.trackSoundGroup(archive)].filter(Boolean));
+    if (problem) throw new Error(problem);
+    const next = redirectSound(archive.data, index, soundIndex);
+    await api.writeFile(path, next, { backup: true, edited: true });
+    return next;
+  }
+
+  // Gives an ambient emitter its own sound back, from the .bak copy of revo_kart.brsar.
+  async restoreAmbientSound(objectId: number): Promise<Uint8Array> {
+    const ambient = ambientSoundOf(objectId), path = this.workspacePath("sound", "revo_kart.brsar");
+    if (!ambient || !path) throw new Error("Choose the game folder first (Settings › Game files)");
+    if (!(await api.exists(path + ".bak"))) throw new Error("There is no .bak copy of revo_kart.brsar to take its sound from");
+    const read = async (p: string) => parseBRSAR(await api.decodeArchiveBytes((await api.readPath(p)).data, p));
+    const [archive, original] = await Promise.all([read(path), read(path + ".bak")]);
+    const index = archive.sounds.findIndex((s: any) => s.name === ambient.sound), was = original.sounds.findIndex((s: any) => s.name === ambient.sound);
+    if (index < 0 || was < 0) throw new Error(`${ambient.sound} was not found in revo_kart.brsar`);
+    const next = redirectSound(archive.data, index, soundEntryTarget(original, was));
+    await api.writeFile(path, next, { backup: true, edited: true });
+    return next;
   }
 
   // Where an object type's effect files are: already in this track, in a track of the tracks folder

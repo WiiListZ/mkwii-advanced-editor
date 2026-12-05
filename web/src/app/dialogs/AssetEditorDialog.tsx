@@ -532,8 +532,7 @@ export function AssetTextureEditorDialog({ name, bytes, originalKey, onCommit, c
   };
   return <div className="flex h-full min-h-0 flex-col gap-3">
     <div className="flex shrink-0 items-start justify-between gap-2"><div><DialogTitle className="text-sm">Texture · {name}</DialogTitle><DialogDescription className="text-xs">{originalKey.split(":").slice(-2, -1)[0]}</DialogDescription></div><Button size="icon" variant="ghost" title="Close" aria-label="Close" onClick={requestClose}><X /></Button></div>
-    <TexturePainter key={originalKey} name={name} bytes={currentBytes} originalKey={originalKey} tall onPreview={noopPreview} staged={staged} onDirtyChange={setDirty} />
-    <div className="flex shrink-0 justify-end border-t pt-2"><Button size="sm" onClick={requestClose}>Done</Button></div>
+    <TexturePainter key={originalKey} name={name} bytes={currentBytes} originalKey={originalKey} tall onPreview={noopPreview} staged={staged} onDirtyChange={setDirty} animate={{ kind: "model" }} saveAtBottom />
   </div>;
 }
 

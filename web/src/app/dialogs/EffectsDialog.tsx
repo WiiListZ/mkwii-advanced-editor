@@ -13,7 +13,7 @@ import { buildU8, isU8, listFiles, parseU8 } from "../../../js/formats/u8.js";
 import { api } from "../../../js/api.js";
 import { TEXTURE_FORMATS } from "../../../js/formats/brres.js";
 import {
-  EMITTER_FIELDS, PARTICLE_FIELDS, breftTextureSupported, decodeBREFTTexture, duplicateBREFFEmitter, parseBREFF, parseBREFT, removeBREFFEmitter, replaceBREFTTexture, setBREFFValue,
+  EMITTER_FIELDS, PARTICLE_FIELDS, breftTextureSupported, decodeBREFTTexture, duplicateBREFFEmitter, importBREFFEmitter, parseBREFF, parseBREFT, removeBREFFEmitter, replaceBREFTTexture, setBREFFValue,
 } from "../../../js/formats/effects.js";
 import { editor, winPath } from "../editor";
 import { dialogs } from "../dialogs-store";
@@ -83,7 +83,7 @@ function Thumb({ data, tex, className }: { data: Uint8Array; tex: any; className
 }
 
 // The effect playing on its own: every emitter, or only the selected one. Drag to turn, wheel to zoom.
-function EffectViewer({ effect, textureFile, breff, breft, only }: { effect: any; textureFile: any; breff?: Uint8Array; breft?: Uint8Array; only?: string }) {
+export function EffectViewer({ effect, textureFile, breff, breft, only }: { effect: any; textureFile: any; breff?: Uint8Array; breft?: Uint8Array; only?: string }) {
   const host = React.useRef<HTMLDivElement>(null);
   const state = React.useRef<any>(null);
   React.useEffect(() => {
@@ -279,6 +279,31 @@ export function EffectsDialog({ tree: archiveTree, archiveName, initialPath, onC
       setSelection({ kind: "emitter", name: copy });
     } catch (e: any) { toast.error("Could not duplicate the emitter", { description: e.message }); }
   };
+  // An emitter of another effect (this archive's, or a track's of the game folder), with its textures:
+  // in place of the selected one (its name stays, so the game plays it where it played that one), or
+  // as a new emitter (played only where the game asks for its name).
+  const importEmitter = async (replace: boolean) => {
+    if (!group?.breff || (replace && !emitter)) return;
+    const pick = await dialogs.open<any>("effectSource", { title: replace ? `Replace ${emitter.name} with…` : "Add an emitter from another effect",
+      current: tree ? { label: sourceName || "This track", tree } : null });
+    if (!pick) return;
+    try {
+      const names = new Set(effect.emitters.map((e: any) => e.name));
+      let as = pick.emitter as string;
+      for (let n = 2; !replace && names.has(as); n++) as = `${pick.emitter}_${n}`;
+      const result = importBREFFEmitter({ breff: group.breff.data, breft: group.breft?.data || null, sourceBreff: pick.sourceBreff, sourceBreft: pick.sourceBreft, emitter: pick.emitter, replace: replace ? emitter.name : null, as: replace ? null : as });
+      const files = [{ path: group.breff.path, before: group.breff.data, after: result.breff }];
+      if (group.breft && result.breft !== group.breft.data) files.push({ path: group.breft.path, before: group.breft.data, after: result.breft });
+      history.recordMany(files, replace ? `Replace emitter ${emitter.name}` : `Add emitter ${as}`);
+      setSelection({ kind: "emitter", name: replace ? emitter.name : as });
+      const renamed = Object.entries(result.renamed).map(([from, to]) => `${from} → ${to}`).join(", ");
+      toast.success(replace ? `${emitter.name} now looks like ${pick.label}` : `${as} added`, { description: [
+        replace ? `It keeps the name ${emitter.name}, so the game plays it wherever it played that emitter.` : `The game plays an emitter only where it asks for its name: ${as} is new, so it may not play in a race unless it replaces one (Replace with…).`,
+        result.textures.length ? `Textures added: ${result.textures.join(", ")}.` : "Its textures were already here.",
+        renamed ? `Renamed because this effect has other textures of the same name: ${renamed}.` : "",
+      ].filter(Boolean).join(" ") });
+    } catch (e: any) { toast.error("Could not bring the emitter in", { description: e.message }); }
+  };
   const removeEmitter = async () => {
     if (!group?.breff || !emitter) return;
     if (!await dialogs.confirm({ title: `Remove ${emitter.name}?`, description: "The game can crash if it asks for an emitter that is gone. Undo brings it back; try the result in Dolphin.", confirmLabel: "Remove", destructive: true })) return;
@@ -360,6 +385,10 @@ export function EffectsDialog({ tree: archiveTree, archiveName, initialPath, onC
           <div className="flex min-h-0 max-h-48 flex-col border sm:max-h-none">
             <div className="min-h-0 flex-1 overflow-y-auto p-1">
               <div className="px-1 py-1 text-[11px] text-muted-foreground">{effect ? `${effect.emitters.length} emitters` : "No BREFF"}</div>
+              {effect && <div className="flex flex-wrap gap-1 px-1 pb-1">
+                {emitter && <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" title="Put an emitter of another effect of the game (with its textures) in place of this one. It keeps this emitter's name, so the game plays it wherever it played this one." onClick={() => void importEmitter(true)} data-emitter-replace>Replace with…</Button>}
+                <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" title="Add an emitter of another effect of the game, with its textures. The game plays an emitter only where it asks for its name, so a new one may not play in a race: to change what plays, use Replace with…." onClick={() => void importEmitter(false)} data-emitter-add>Add from…</Button>
+              </div>}
               {emitter && <div className="flex gap-1 px-1 pb-1">
                 <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" title="Add a copy of this emitter. How the game picks an effect's emitters is not documented, so a new one may only play if the game asks for its name." onClick={duplicateEmitter}>Duplicate</Button>
                 <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" disabled={effect.emitters.length < 2} title="Remove this emitter. The game can crash if it asks for an emitter that is gone: try it in Dolphin." onClick={removeEmitter}>Remove</Button>
@@ -424,4 +453,102 @@ export function EffectsDialog({ tree: archiveTree, archiveName, initialPath, onC
       {!!groups.length && <HistoryBar history={history} onSave={() => void save()} saving={saving} saveLabel={archiveTree || loadedTree ? `Save ${sourceName}` : "Save track"} />}
     </div>
   );
+}
+
+// Chooses an emitter of another effect to bring into this one: from the archive open here or a track
+// of the game folder, an effect, then one of its emitters, playing on its own. Resolves with
+// { sourceBreff, sourceBreft, emitter, label } or null.
+export function EffectSourceDialog({ title, current, close }: { title: string; current: { label: string; tree: any } | null; close: (value: any) => void }) {
+  const sources = React.useMemo(() => [
+    ...(current ? [{ id: "current", label: `${current.label} (here)` }] : []),
+    ...editor.trackArchives.filter((a) => [...a.files].some((f) => f.endsWith(".breff"))).map((a) => ({ id: a.archive, label: a.label })),
+  ], [current]);
+  const [sourceId, setSourceId] = React.useState(sources[0]?.id || "");
+  const [effects, setEffects] = React.useState<{ path: string; breft: string | null }[]>([]);
+  const [effectPath, setEffectPath] = React.useState("");
+  const [files, setFiles] = React.useState<{ breff: Uint8Array; breft: Uint8Array | null } | null>(null);
+  const [emitterName, setEmitterName] = React.useState("");
+  const [busy, setBusy] = React.useState("");
+  // The effects of the chosen archive.
+  React.useEffect(() => {
+    setEffects([]); setEffectPath(""); setFiles(null); setEmitterName("");
+    if (sourceId === "current" && current) {
+      const list = listFiles(current.tree).map((f: any) => f.path as string);
+      setEffects(list.filter((p) => /\.breff$/i.test(p)).map((p) => ({ path: p, breft: list.find((q) => q.toLowerCase() === p.toLowerCase().replace(/\.breff$/, ".breft")) || null })));
+      return;
+    }
+    const archive = editor.trackArchives.find((a) => a.archive === sourceId);
+    if (!archive) return;
+    const list = [...archive.files];
+    setEffects(list.filter((p) => p.endsWith(".breff")).map((p) => ({ path: p, breft: list.find((q) => q === p.replace(/\.breff$/, ".breft")) || null })));
+  }, [sourceId]);
+  // The files of the chosen effect.
+  React.useEffect(() => {
+    setFiles(null); setEmitterName("");
+    const effect = effects.find((e) => e.path === effectPath);
+    if (!effect) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        let breff: Uint8Array, breft: Uint8Array | null = null;
+        if (sourceId === "current" && current) {
+          const find = (p: string) => listFiles(current.tree).find((f: any) => f.path === p)?.node.data as Uint8Array;
+          breff = find(effect.path); breft = effect.breft ? find(effect.breft) : null;
+        } else {
+          setBusy("Reading the effect…");
+          breff = new Uint8Array(await api.readArchiveFile(sourceId, effect.path));
+          breft = effect.breft ? new Uint8Array(await api.readArchiveFile(sourceId, effect.breft)) : null;
+        }
+        if (cancelled) return;
+        setFiles({ breff, breft });
+        const first = safe(() => parseBREFF(breff))?.emitters[0];
+        if (first) setEmitterName(first.name);
+      } catch (e: any) { toast.error("Could not read the effect", { description: e.message }); }
+      finally { if (!cancelled) setBusy(""); }
+    })();
+    return () => { cancelled = true; };
+  }, [effectPath, effects]);
+  const parsed = files ? safe(() => parseBREFF(files.breff)) : null;
+  const textures = files?.breft ? safe(() => parseBREFT(files.breft!)) : null;
+  const chosen = parsed?.emitters.find((e: any) => e.name === emitterName);
+  const sourceLabel = sources.find((s) => s.id === sourceId)?.label || "";
+  return <div className="flex h-full min-h-0 flex-col gap-3" data-effect-source>
+    <div className="flex items-start gap-3">
+      <div className="min-w-0 flex-1">
+        <DialogTitle className="text-base">{title}</DialogTitle>
+        <DialogDescription className="text-xs">An emitter of one of the game's effects, with the textures it draws. Choose where it comes from, the effect, then the emitter: it plays on its own on the right.</DialogDescription>
+      </div>
+      <Button size="icon-sm" variant="ghost" aria-label="Close" onClick={() => close(null)}><X /></Button>
+    </div>
+    <div className="grid min-h-0 flex-1 grid-cols-[220px_220px_minmax(0,1fr)] gap-3">
+      <div className="flex min-h-0 flex-col gap-1">
+        <div className="text-[11px] font-medium text-muted-foreground">From</div>
+        <div className="min-h-0 flex-1 overflow-y-auto rounded border p-1">
+          {sources.map((s) => <button key={s.id} type="button" onClick={() => setSourceId(s.id)} className={cn("block w-full cursor-pointer truncate rounded px-2 py-1 text-left text-xs hover:bg-accent", s.id === sourceId && "bg-accent")} title={s.label}>{s.label}</button>)}
+          {!sources.length && <p className="m-1 text-xs text-muted-foreground">Choose the game folder (Settings › Game files) to take emitters from its tracks.</p>}
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-col gap-1">
+        <div className="text-[11px] font-medium text-muted-foreground">Effect</div>
+        <div className="min-h-0 flex-1 overflow-y-auto rounded border p-1" data-effect-source-effects>
+          {effects.map((e) => <button key={e.path} type="button" onClick={() => setEffectPath(e.path)} className={cn("block w-full cursor-pointer truncate rounded px-2 py-1 text-left text-xs hover:bg-accent", e.path === effectPath && "bg-accent")} title={e.path}>{e.path.split("/").pop()}</button>)}
+        </div>
+        <div className="text-[11px] font-medium text-muted-foreground">Emitter</div>
+        <div className="max-h-48 min-h-0 overflow-y-auto rounded border p-1" data-effect-source-emitters>
+          {busy && <p className="m-1 text-xs text-muted-foreground">{busy}</p>}
+          {parsed?.emitters.map((e: any) => <button key={e.name} type="button" onClick={() => setEmitterName(e.name)} className={cn("flex w-full cursor-pointer items-center gap-1.5 truncate rounded px-2 py-1 text-left text-xs hover:bg-accent", e.name === emitterName && "bg-accent")} title={`${e.name}${e.textures.length ? ` · ${e.textures.join(", ")}` : ""}`}><Sparkles className="size-3.5 shrink-0 text-muted-foreground" />{e.name}</button>)}
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-col gap-2">
+        {chosen ? <>
+          <div className="min-h-[260px] flex-1"><EffectViewer effect={parsed} textureFile={textures} breff={files!.breff} breft={files!.breft || undefined} only={chosen.name} /></div>
+          <p className="m-0 text-xs text-muted-foreground">{chosen.name}{chosen.textures.length ? ` · draws ${chosen.textures.join(", ")}` : " · no texture"} · from {sourceLabel}</p>
+        </> : <p className="m-0 text-xs text-muted-foreground">Choose an effect and an emitter.</p>}
+      </div>
+    </div>
+    <div className="flex justify-end gap-2 border-t pt-2">
+      <Button size="sm" variant="outline" onClick={() => close(null)}>Cancel</Button>
+      <Button size="sm" disabled={!chosen || !files} onClick={() => close({ sourceBreff: files!.breff, sourceBreft: files!.breft, emitter: chosen.name, label: `${chosen.name} from ${sourceLabel}` })} data-effect-source-choose>Use this emitter</Button>
+    </div>
+  </div>;
 }

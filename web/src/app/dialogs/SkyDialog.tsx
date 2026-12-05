@@ -69,7 +69,7 @@ export function SkyDialog({ close }: { close: (value: any) => void }) {
           </div>
           <div className="flex min-h-0 flex-col">
             {texture ? <TexturePainter key={name} name={name} bytes={sky.data} tall originalKey={`${editor.doc.filePath || editor.doc.fileName}:sky:${name}`}
-              onPreview={preview} staged={staged} onDirtyChange={setDirty} /> : <p className="text-xs text-muted-foreground">This sky has no textures.</p>}
+              onPreview={preview} staged={staged} onDirtyChange={setDirty} animate={{ kind: "sky" }} /> : <p className="text-xs text-muted-foreground">This sky has no textures.</p>}
           </div>
         </div>}
       <div className="flex shrink-0 justify-end">

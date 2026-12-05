@@ -9,7 +9,9 @@ import { folderDialog, openDialog, saveDialog, revealInExplorer, openInBrowser, 
 import { convert3DToBRRES, deleteBRRESModel, duplicateBRRESModel, exportBRRESModel, import3DModel, importBRRESPart, listModelAnimations, parseTriangleRanges } from "./model-operations.ts";
 import { importResourceAnimation } from "./asset-operations.ts";
 import { buildGeneratedTrackModels, buildMinimapModel } from "./generated-track-models.ts";
-import { findDolphin, findGame, launchDolphin } from "./dolphin.ts";
+import { dolphinDataFolder, findDolphin, findGame, gameIdOf, geckoCodeState, launchDolphin, withCheatsOn, withGeckoCode } from "./dolphin.ts";
+// @ts-ignore Shared code generator.
+import { LAP_CODE, lapCode } from "../web/js/editor/game-codes.js";
 import { deleteRecordedGhost, findSaves, readRecordedPath, GhostCapture, listGameGhosts, listRecordedGhosts, listSaveGhosts, saveGhostFile, trackGhostSlots } from "./ghost-capture.ts";
 import { readCurrentKart, readCurrentRacedGhost, readCurrentRaceGhost, readGameState } from "./dolphin-memory.ts";
 import { GhostReplay } from "./ghost-replay.ts";
@@ -611,6 +613,31 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
       if (!game) return json({ error: "No game to open" }, 400);
       launchDolphin(exe, game);
       return json({ ok: true, exe, game });
+    }
+
+    case "dolphin-lap-code": {
+      // The Gecko code that makes the original game race the track's laps (see game-codes.js), in
+      // Dolphin's settings for the extracted game: GET says whether it is there, POST puts it there
+      // (and turns cheats on), keeping the first copy of each file it changes as .before-editor.bak.
+      const settings = await readSettings();
+      const gameId = gameIdOf(String(settings.workspace || "")), folder = dolphinDataFolder();
+      const code = gameId ? lapCode(gameId) : null;
+      const state = folder && gameId ? geckoCodeState(folder, gameId, LAP_CODE.name) : { installed: false, cheats: false, ini: "" };
+      if (req.method === "GET") return json({ gameId, supported: !!code, folder, ...state });
+      if (!gameId) return json({ error: "The game folder has no sys/boot.bin to tell which game it is" }, 400);
+      if (!code) return json({ error: `The laps code is made for Mario Kart Wii PAL (RMCP01); this game is ${gameId}` }, 400);
+      if (!folder) return json({ error: "Dolphin's settings folder was not found" }, 400);
+      const ini = join(folder, "GameSettings", `${gameId}.ini`), config = join(folder, "Config", "Dolphin.ini");
+      await mkdir(join(folder, "GameSettings"), { recursive: true });
+      const keep = async (path: string) => { if (existsSync(path) && !existsSync(path + ".before-editor.bak")) await Bun.write(path + ".before-editor.bak", Bun.file(path)); };
+      await keep(ini);
+      await Bun.write(ini, withGeckoCode(existsSync(ini) ? await Bun.file(ini).text() : "", LAP_CODE.name, code));
+      let cheatsTurnedOn = false;
+      if (existsSync(config)) {
+        const next = withCheatsOn(await Bun.file(config).text());
+        if (next.changed) { await keep(config); await Bun.write(config, next.text); cheatsTurnedOn = true; }
+      }
+      return json({ ok: true, gameId, ini, cheatsTurnedOn, ...geckoCodeState(folder, gameId, LAP_CODE.name) });
     }
 
     case "reveal":

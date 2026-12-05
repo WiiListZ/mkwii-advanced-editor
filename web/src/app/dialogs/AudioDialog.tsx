@@ -11,7 +11,7 @@ import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { api, FILTERS } from "../../../js/api.js";
 import { buildBRSTM, decodeBRSTM, parseBRSTM, setBRSTMLoop, setBRSTMTrackMix } from "../../../js/formats/brstm.js";
-import { listWaves, parseBRSAR, readWave, replaceWave, setBRSARSoundProperties, setStreamRoom, streamSound, streamTrackCount } from "../../../js/formats/brsar.js";
+import { listWaves, parseBRSAR, setWaveLoop, readWave, replaceWave, setBRSARSoundProperties, setStreamRoom, streamSound, streamTrackCount } from "../../../js/formats/brsar.js";
 import { MAX_CHANNELS, MAX_TRACKS, musicTriggers, SOUND_TRIGGER, trackPlays } from "../../../js/data/music-tracks.js";
 import { endTrack, loopTrack, replaceTrack, seamlessLoopStart, seamlessStreamLoop, withoutTrack, withTrack } from "../../../js/editor/stream-tracks.js";
 import { encodeFLAC, encodeWAV, isolateTrack, mixTracks, musicLabel, panGains, toFloat32, toInt16 } from "../../../js/editor/audio.js";
@@ -457,13 +457,19 @@ function SoundPanel({ item, archive, pending, brsarPath, sourceBytes, onReplaceM
   const loopStartSample = clip ? Math.round(Number(loopStartText) * clip.sampleRate) : 0;
   const loopChanged = !!clip && (loopEnabled !== clip.loop || (loopEnabled && (loopStartSample !== clip.loopStart || loopSeamless)));
   const applyLoop = async () => {
-    if (!clip || item.kind !== "music") return;
+    if (!clip || (item.kind !== "music" && item.kind !== "wave")) return;
     if (!Number.isFinite(Number(loopStartText)) || loopStartSample < 0 || loopStartSample >= clip.channels[0].length) {
-      toast.error("Loop start must be inside the music stream");
+      toast.error(`Loop start must be inside the ${item.kind === "music" ? "music stream" : "sound"}`);
       return;
     }
     setBusy("Updating loop…");
     try {
+      // A sound or a bank sample: its loop changes in revo_kart.brsar, its audio stays as it is.
+      if (item.kind === "wave") {
+        onReplaceWave(parseBRSAR(setWaveLoop(archive, item.wave, loopEnabled, loopStartSample)));
+        toast.success("Loop updated", { description: `${!loopEnabled ? "It plays once." : `It starts again from ${seconds(loopStartSample, clip.sampleRate)} when it reaches its end, wherever the game holds it (a held note of an instrument, an engine…).`} Save to write revo_kart.brsar.` });
+        return;
+      }
       const start = loopEnabled && loopSeamless ? seamlessStreamLoop(clip.channels, loopStartSample, clip.sampleRate) : loopStartSample;
       const bytes = await musicBytes();
       onReplaceMusic(setBRSTMLoop(bytes, loopEnabled, start));
@@ -596,14 +602,14 @@ function SoundPanel({ item, archive, pending, brsarPath, sourceBytes, onReplaceM
             <span>{clip.loop ? `Loops from ${seconds(clip.loopStart, clip.sampleRate)}` : "No loop"}</span>
             {pending && <span className="text-foreground">Modified (not saved)</span>}
           </div>
-          {item.kind === "music" && <div className="flex flex-wrap items-end gap-2 border-y py-2 text-xs">
+          {(item.kind === "music" || item.kind === "wave") && <div className="flex flex-wrap items-end gap-2 border-y py-2 text-xs" data-loop-editor>
             <label className="flex h-8 cursor-pointer items-center gap-1.5 pr-2"><input type="checkbox" className="accent-primary" checked={loopEnabled} onChange={(e) => setLoopEnabled(e.target.checked)} /> Loop in file</label>
             <label className="flex items-center gap-1.5 text-muted-foreground">Start (s)
               <Input aria-label="Loop start in seconds" type="number" min="0" max={(clip.channels[0].length - 1) / clip.sampleRate} step="0.001" value={loopStartText} onChange={(e) => setLoopStartText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void applyLoop(); } }} className="h-8 w-24 text-xs tabular-nums" />
             </label>
             <Button size="icon-sm" variant="ghost" title="Set loop start to the playback position" aria-label="Set loop start to playhead" onClick={() => setLoopStartText(Math.min(elapsed, (clip.channels[0].length - 1) / clip.sampleRate).toFixed(6))}><LocateFixed /></Button>
             <span className="self-center text-[11px] text-muted-foreground">End: {seconds(clip.channels[0].length, clip.sampleRate)}</span>
-            {loopEnabled && <label className="flex h-8 cursor-pointer items-center gap-1.5 px-1 text-[11px] text-muted-foreground" title="Apply moves the loop start a little (at most half a second) to where the end of the music goes on best into it, so the music does not jump when it starts again">
+            {loopEnabled && item.kind === "music" && <label className="flex h-8 cursor-pointer items-center gap-1.5 px-1 text-[11px] text-muted-foreground" title="Apply moves the loop start a little (at most half a second) to where the end of the music goes on best into it, so the music does not jump when it starts again">
               <input type="checkbox" className="accent-primary" checked={loopSeamless} onChange={(e) => setLoopSeamless(e.target.checked)} /> Loops without a jump
             </label>}
             {loopChanged && <Button size="sm" variant="secondary" disabled={!!busy} onClick={applyLoop}><Check /> Apply loop</Button>}

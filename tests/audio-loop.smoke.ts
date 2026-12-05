@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeBRSTM, parseBRSTM } from "../web/js/formats/brstm.js";
+import { listWaves, parseBRSAR, readWave } from "../web/js/formats/brsar.js";
 
 const game = process.env.MKWII_GAME_DIR;
 if (!game) throw new Error("Set MKWII_GAME_DIR to the extracted game's files folder");
@@ -11,6 +12,9 @@ const temp = mkdtempSync(join(tmpdir(), "mkwii-audio-loop-"));
 const folder = join(temp, "files", "sound", "strm"), file = join(folder, "n_Farm_n.brstm");
 mkdirSync(folder, { recursive: true });
 copyFileSync(join(game, "sound", "strm", "n_Farm_n.brstm"), file);
+// The sound archive too, for a bank sample's loop.
+const brsar = join(temp, "files", "sound", "revo_kart.brsar");
+copyFileSync(join(game, "sound", "revo_kart.brsar"), brsar);
 const original = new Uint8Array(await Bun.file(file).arrayBuffer());
 const settings = mkdtempSync(join(tmpdir(), "mkwii-audio-loop-settings-"));
 await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false }));
@@ -63,8 +67,29 @@ try {
   await click("Save 1");
   await page.waitForFunction(() => document.body.innerText.includes("1 sound saved"));
   if (!parseBRSTM(new Uint8Array(await Bun.file(file).arrayBuffer())).loop) throw new Error("Loop could not be enabled again");
+  // A bank sample: its loop moves in revo_kart.brsar, its audio stays as it is.
+  const sampleName = "BNK_ITEM_SE · sample 38";
+  const before = parseBRSAR(new Uint8Array(await Bun.file(brsar).arrayBuffer()));
+  const beforeWave = readWave(before, listWaves(before).find((w: any) => w.name === sampleName));
+  await click("Sound effects and voices");
+  await page.type(`input[placeholder^="Find a sound"]`, sampleName);
+  await page.waitForFunction((name) => document.body.innerText.includes(name), {}, sampleName);
+  await click(sampleName);
+  await page.waitForSelector("[data-loop-editor]");
+  if (!beforeWave.loop) await click("Loop in file", "label");
+  await page.click('input[aria-label="Loop start in seconds"]');
+  await page.keyboard.down("Control"); await page.keyboard.press("A"); await page.keyboard.up("Control");
+  await page.keyboard.type("0.5");
+  await click("Apply loop");
+  await page.waitForFunction(() => document.body.innerText.includes("Loops from 0.50"));
+  await click("Save 1");
+  await page.waitForFunction(() => document.body.innerText.includes("1 sound saved"));
+  const after = parseBRSAR(new Uint8Array(await Bun.file(brsar).arrayBuffer()));
+  const afterWave = readWave(after, listWaves(after).find((w: any) => w.name === sampleName));
+  if (!afterWave.loop || afterWave.loopStart !== Math.round(0.5 * afterWave.sampleRate)) throw new Error(`Bank sample loop was not saved: ${afterWave.loop} ${afterWave.loopStart}`);
+  if (!afterWave.channels.every((c: Int16Array, i: number) => Buffer.from(c.buffer).equals(Buffer.from(beforeWave.channels[i].buffer)))) throw new Error("Bank sample audio changed");
   if (errors.length) throw new Error(errors.join("\n"));
-  console.log("Music loop toggle, playhead, sample point, save and audio preservation passed");
+  console.log("Music loop toggle, playhead, sample point, save and audio preservation passed; bank sample loop saved without changing its audio");
 } finally {
   await browser.close(); worker.terminate();
   rmSync(settings, { recursive: true, force: true });

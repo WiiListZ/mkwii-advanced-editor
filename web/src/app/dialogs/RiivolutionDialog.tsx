@@ -16,6 +16,8 @@ import {
   ITEM_TAGS, buildRiivolution, checkRiivolution, dolphinLauncher, externalPath, fileItem, folderItem, modSlug, newRiivolutionMod, parseRiivolution,
 } from "../../../js/formats/riivolution.js";
 import { editor, winPath } from "../editor";
+import { lapPatchItems } from "../../../js/editor/lap-patch.js";
+const REGION_NAMES: Record<string, string> = { P: "PAL", E: "NTSC-U", J: "NTSC-J", K: "NTSC-K" };
 import { dialogs } from "../dialogs-store";
 import { cn } from "@/lib/utils";
 
@@ -87,8 +89,18 @@ export function RiivolutionDialog({ initialFile, close }: { initialFile?: { path
       const edited: string[] = await api.modifiedFiles(root).catch(() => []);
       for (const rel of edited) files.push({ disc: "/" + rel, source: winPath(root, ...rel.split("/")) });
     }
-    if (!files.length) { if (!silent) toast.info("No edited files in the workspace", { description: "No files saved by the editor were found in this workspace." }); return; }
-    let added = 0;
+    // The laps patch (Track settings): never the game's StaticR.rel, a file of Nintendo's, but the
+    // pieces the editor changes in it, written into it while the game reads it.
+    const isRel = (disc: string) => disc.toLowerCase() === "/rel/staticr.rel";
+    const relEdited = files.some((f) => isRel(f.disc));
+    const laps = (await editor.workspaceLapPatchState()) === "patched" || await editor.lapPatchFilesReady();
+    for (let i = files.length - 1; i >= 0; i--) if (isRel(files[i].disc) && laps) files.splice(i, 1);
+    // Their places in StaticR.rel depend on the game's region: taken from the workspace's own file
+    // when there is one (of any region), the PAL ones otherwise.
+    const lapFile = laps ? await editor.workspaceLapParts() : null, lapRegion = lapFile?.region || "P";
+    const lapItems = laps ? lapPatchItems(await editor.writeLapPatchFiles(lapFile?.parts)) : [];
+    if (!files.length && !lapItems.length) { if (!silent) toast.info("No edited files in the workspace", { description: "No files saved by the editor were found in this workspace." }); return; }
+    let added = 0, otherRegions = false;
     update((m) => {
       if (!m.patches.length) m.patches.push({ attrs: { id: modSlug(name), root: `/${modSlug(name)}` }, items: [] });
       const target = m.patches[Math.min(patchIndex, m.patches.length - 1)];
@@ -97,8 +109,20 @@ export function RiivolutionDialog({ initialFile, close }: { initialFile?: { path
         target.items.push(fileItem(disc, source));
         added++;
       }
+      // Those pieces fit Mario Kart Wii PAL only: the mod is kept to it, and a mod already made for
+      // other regions too does not get them (there they would overwrite other code of StaticR.rel).
+      otherRegions = lapItems.length > 0 && !!m.regions?.length && m.regions.some((r: string) => r !== lapRegion);
+      if (lapItems.length && !otherRegions) {
+        if (!m.regions?.length) m.regions = [lapRegion];
+        for (const item of lapItems) {
+          if (target.items.some((i: any) => isRel(i.attrs.disc || "") && i.attrs.offset === item.attrs.offset)) continue;
+          target.items.push(item);
+          added++;
+        }
+      }
     });
-    if (!silent) toast.success(added ? `${added} edited file${added === 1 ? "" : "s"} added` : "The edited files are already in the mod");
+    if (otherRegions) toast.warning("The laps patch was left out", { description: `Its pieces fit one version of the game (${REGION_NAMES[lapRegion] || lapRegion}, from this workspace's StaticR.rel), and this mod is also for other regions (${mod.regions.join(", ")}), where they would overwrite other code of StaticR.rel. Keep the mod to region ${lapRegion} and add the edited files again to include it; a mod for another region is made from a workspace of that region.`, duration: 14000 });
+    if (!silent) toast.success(added ? `${added} edited file${added === 1 ? "" : "s"} added` : "The edited files are already in the mod", { description: lapItems.length && !otherRegions ? `With the laps patch: ${lapItems.length} pieces of /rel/StaticR.rel (not the file itself, which is Nintendo's), for Mario Kart Wii ${REGION_NAMES[lapRegion] || lapRegion}.${relEdited ? " The workspace's StaticR.rel is left out." : ""}` : undefined });
   };
   React.useEffect(() => { void (initialFile ? loadXML(initialFile) : addEditedFiles(true).then(() => setUnsaved(false))); }, []);
 
@@ -363,6 +387,7 @@ export function RiivolutionDialog({ initialFile, close }: { initialFile?: { path
                       : item.tag === "file" || item.tag === "folder" ? <>
                         {attr("disc", item.tag === "file" ? "Disc file" : "Disc folder", "/Race/Course/…")}
                         {attr("external", "In the mod folder", "Race/Course/…")}
+                        {item.tag === "file" && item.attrs.offset !== undefined && attr("offset", "Written at (in the disc file)", "0x0")}
                         <div className="flex min-w-0 flex-[2] basis-56 flex-col gap-0.5 text-[10.5px] text-muted-foreground">On this computer (copied on export)
                           <div className="flex gap-1">
                             <Input value={item.source || ""} placeholder="Not set: the file is not copied" onChange={(e) => update((m) => { m.patches[patchIndex].items[ii].source = e.target.value; })} onKeyDown={(e) => e.stopPropagation()} className={cn(fieldClass, "font-mono")} />

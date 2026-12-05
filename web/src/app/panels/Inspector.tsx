@@ -4,6 +4,7 @@ import {
   Volume2, Sparkles, Shapes,
 } from "lucide-react";
 import { primitiveName } from "../../../js/editor/primitive-store.js";
+import { lapCode as lapCodeLines } from "../../../js/editor/game-codes.js";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +32,8 @@ import { CameraTools } from "./CamerasPanel";
 import { ObjectAppearance } from "./ObjectAppearance";
 import { decodeTexture } from "../../../js/formats/brres.js";
 import { dialogs } from "../dialogs-store";
+import { toast } from "sonner";
+import { api } from "../../../js/api.js";
 import { replaceBRRESTexture } from "../../../js/formats/brres.js";
 import { cn } from "@/lib/utils";
 
@@ -315,6 +318,36 @@ export function Inspector() {
   );
 }
 
+// Laps other than 3: the original game races 3 whatever the track says. Ready without a word when the
+// workspace already races them (a Pulsar or LE-CODE mod, StaticR.rel patched, or the patch's pieces
+// for Riivolution written); otherwise made ready here (Editor.ensureLapSupport): the game folder's
+// StaticR.rel patched, or the pieces written and the person told they go through Riivolution. Only a
+// StaticR.rel the editor does not know (another region or mod) is left as it is, and said so.
+function LapCodeNote({ laps }: { laps: number }) {
+  const ed = useEditor("settings");
+  const [result, setResult] = React.useState<string>("");
+  React.useEffect(() => {
+    let cancelled = false;
+    void ed.ensureLapSupport(laps).then((r) => { if (!cancelled) setResult(r); }).catch(() => { if (!cancelled) setResult("unknown"); });
+    return () => { cancelled = true; };
+  }, [laps, ed.settings.workspace, ed.settings.riivolutionXml]);
+  const copy = async () => {
+    const lines = lapCodeLines("RMCP01");
+    if (!lines) return;
+    await navigator.clipboard.writeText(["$MKWii Advanced Editor: laps from the track", ...lines].join("\n"));
+    toast.success("Code copied", { description: "A Gecko code for Mario Kart Wii PAL: paste it where your loader reads codes, or in Dolphin's Cheats." });
+  };
+  if (!result || result === "engine" || result === "patched" || result === "pieces-ready") return <span hidden data-lap-patch={result || "checking"} />;
+  return <div className="flex flex-col gap-1.5 text-[11px]" data-stage-mod-note data-lap-patch={result}>
+    {result === "pieces" && <p className="m-0 text-muted-foreground">This game folder has no StaticR.rel to change: the {laps} laps come with the editor's patch for Riivolution (pieces of code written into the game's StaticR.rel while it is read), which Generate from this workspace in the Riivolution creator puts in the mod. Without the game's StaticR.rel at hand, the pieces are those of Mario Kart Wii PAL.</p>}
+    {result === "unknown" && <>
+      <p className="m-0 font-medium">The original Mario Kart Wii ignores these {laps} laps: it always races 3. This game folder's StaticR.rel is not one the editor knows (a file changed by another mod, or another version of the game), so the editor leaves it as it is. A mod that reads the laps from the track (LE-CODE, Pulsar) uses them.</p>
+      <div><Button size="sm" variant="ghost" onClick={() => void copy()} title="The Gecko code, for Mario Kart Wii PAL">Copy the laps code</Button></div>
+    </>}
+    {result === "skip" && <p className="m-0 font-medium">The original Mario Kart Wii ignores these {laps} laps: it always races 3. Choose the game folder (Settings › Game files) so that the editor can make the game race them.</p>}
+  </div>;
+}
+
 // Track settings (STGI) fields on their own, for the Track settings dialog.
 export function TrackSettingsEditor() {
   const ed = useEditor("doc", "live", "settings");
@@ -324,6 +357,10 @@ export function TrackSettingsEditor() {
   return (
     <div className="flex flex-col gap-4">
       {SCHEMA.STGI.map((f) => <FieldEditor key={f.key} info={info} f={f} bulk={false} />)}
+      {stage.laps !== 3 && <LapCodeNote laps={stage.laps} />}
+      {!!stage.speedMod && <p className="m-0 text-[11px] font-medium" data-stage-mod-note>
+        The original Mario Kart Wii ignores this speed: it always races at normal speed. It takes effect only in a game with a mod that reads it from the track, such as LE-CODE, CTGP or Pulsar.
+      </p>}
       <div className="flex items-center justify-between gap-2 border-t pt-3 text-[11px] text-muted-foreground">
         The track's name in menus is game text (Scene/UI, Common.bmg).
         <Button size="sm" variant="secondary" className="shrink-0" onClick={() => ed.cmd("trackNameText")}>Track name…</Button>
@@ -486,9 +523,9 @@ export function TextureEditorDialog({ name, close }: { name: string; close: (v: 
           <div className="text-sm font-semibold">Texture · {name}</div>
           <p className="m-0 text-xs text-muted-foreground">Every model part using this texture changes too. Save texture applies the strokes to the track.</p>
         </div>
-        <Button size="sm" onClick={requestClose}>Done</Button>
+        <Button size="icon-sm" variant="ghost" className="shrink-0 self-start" title="Close" aria-label="Close" onClick={requestClose}><X /></Button>
       </div>
-      {bytes ? <TexturePainter key={name} name={name} bytes={bytes} tall staged={staged} onDirtyChange={setDirty} /> : <p className="text-xs text-muted-foreground">The track model is not available.</p>}
+      {bytes ? <TexturePainter key={name} name={name} bytes={bytes} tall staged={staged} onDirtyChange={setDirty} animate={{ kind: "course" }} saveAtBottom /> : <p className="text-xs text-muted-foreground">The track model is not available.</p>}
     </div>
   );
 }
@@ -547,7 +584,7 @@ function ModelInspector() {
           {chosen && [8, 9, 10].includes(chosen.format) && <p className="text-[11px] text-muted-foreground">Indexed texture: a PNG is reduced to the colours its palette can hold, or to the palette's own colours if other textures share it.</p>}
           {chosen && <TextureThumbnail texture={chosen} />}
           <Button size="sm" disabled={!supported || !modelBytes} onClick={() => dialogs.open("textureEditor", { name: texture })}><Paintbrush /> Edit texture…</Button>
-          <Button size="sm" variant="secondary" disabled={!supported} onClick={() => ed.replaceSelectedTexture(texture)}><ImagePlus /> Replace entire texture with PNG…</Button>
+          <Button size="sm" variant="secondary" disabled={!supported} onClick={() => ed.replaceSelectedTexture(texture)}><ImagePlus /> Replace entire texture with PNG or GIF…</Button>
           <p className="text-[11px] leading-relaxed text-muted-foreground">Replacing fits the PNG to this texture. All model parts sharing it will change.</p>
         </> : <p className="text-xs text-muted-foreground">This model part has no texture layer.</p>}
       </div>

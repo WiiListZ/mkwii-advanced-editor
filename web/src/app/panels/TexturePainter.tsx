@@ -40,8 +40,12 @@ const HANDLE_CURSOR: Record<Handle, string> = { move: "move", n: "ns-resize", s:
 // staged: strokes stay in a working copy with its own Undo / Redo until Save hands the bytes to
 // staged.save; onDirtyChange tells the window whether there is something unsaved (to warn on close).
 // Leaving with unsaved strokes puts the saved texture back in the 3D preview.
-export function TexturePainter({ name, bytes: savedBytes, tall = false, originalKey = name, onPreview, onCommit, decode, staged, onDirtyChange }: {
-  name: string; bytes: Uint8Array; tall?: boolean; originalKey?: string;
+// animate: where this BRRES texture is (see Editor.animatedTextureFromImage), so that an animated GIF
+// becomes an animated texture there; without it a GIF gives its first frame.
+// saveAtBottom: Save texture at the bottom right (in a window of its own) rather than in the toolbar.
+export function TexturePainter({ name, bytes: savedBytes, tall = false, originalKey = name, onPreview, onCommit, decode, staged, onDirtyChange, animate, saveAtBottom = false }: {
+  name: string; bytes: Uint8Array; tall?: boolean; originalKey?: string; saveAtBottom?: boolean;
+  animate?: { kind: "course" | "sky" | "object" | "model"; resource?: string };
   onPreview?: (pixels: Uint8ClampedArray) => void;
   onCommit?: (pixels: Uint8ClampedArray) => boolean;
   decode?: (bytes: Uint8Array, name: string) => { width: number; height: number; format: number; pixels: Uint8ClampedArray } | null;
@@ -138,19 +142,22 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
   const zoomSteps = [0, 1, 2, 4, 8, 16];
   const changeZoom = (direction: number) => setZoom((current) => zoomSteps[Math.max(0, Math.min(zoomSteps.length - 1, zoomSteps.indexOf(current) + direction))]);
   // Mouse wheel zoom keeps the texel under the cursor in place.
+  // The wheel only zooms: it never scrolls the texture (right-drag moves around), also at the
+  // largest and smallest zoom, where it does nothing.
   const onWheel = (e: WheelEvent) => {
     const box = scroller.current, el = canvas.current;
-    if (!box || !el || !e.deltaY) return;
+    if (!box || !el) return;
+    e.preventDefault();
+    if (!e.deltaY) return;
     const index = zoomSteps.indexOf(zoom), next = zoomSteps[Math.max(0, Math.min(zoomSteps.length - 1, index + (e.deltaY < 0 ? 1 : -1)))];
     if (next === zoom) return;
-    e.preventDefault();
     const rect = el.getBoundingClientRect(), boxRect = box.getBoundingClientRect();
     const u = (e.clientX - rect.left) / rect.width, v = (e.clientY - rect.top) / rect.height;
     const ox = e.clientX - boxRect.left, oy = e.clientY - boxRect.top;
     wheelAnchor.current = { u, v, ox, oy };
     setZoom(next);
   };
-  // Native, non-passive listener: the page only stops scrolling when the zoom actually changes.
+  // Native, non-passive listener, so that the wheel can be kept from scrolling.
   const wheelHandler = React.useRef(onWheel);
   wheelHandler.current = onWheel;
   React.useEffect(() => {
@@ -298,12 +305,25 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
   };
 
   const loadPNG = async (mode: "replace" | "overlay") => {
-    const file = await api.openFile(FILTERS.png, mode === "overlay" ? `Overlay PNG on ${name}` : `Replace ${name} with PNG`);
+    const file = await api.openFile(FILTERS.textureImage, mode === "overlay" ? `Overlay PNG or GIF on ${name}` : `Replace ${name} with a PNG or an animated GIF`);
     if (!file) return;
     const ctx = canvas.current?.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
     try {
-      const url = URL.createObjectURL(new Blob([file.data], { type: "image/png" }));
+      const gif = file.data[0] === 0x47 && file.data[1] === 0x49 && file.data[2] === 0x46;
+      // An animated GIF replacing the texture: its frames and their animation, written at once.
+      if (gif && mode === "replace" && (await editor.imageFrameCount(file)) > 1) {
+        if (animate && staged && !decode) {
+          const result = await editor.animatedTextureFromImage(bytes, name, file, animate.kind, animate.resource || "");
+          if (!result) return;
+          setWorking(result.data);
+          staged.save(result.data);
+          if (result.animated) toast[result.playback === "plays" ? "success" : "warning"](`${name}: ${result.animated} frames`, { description: result.playback === "plays" ? "Written with their texture-swap animation." : "Written, but the game does not play a texture animation here: it shows the first frame." });
+          return;
+        }
+        toast.info("Only the GIF's first frame is used here", { description: "This texture cannot hold an animation of frames." });
+      }
+      const url = URL.createObjectURL(new Blob([file.data as BlobPart], { type: gif ? "image/gif" : "image/png" }));
       const img = new Image();
       img.src = url;
       await img.decode();
@@ -405,7 +425,7 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
         <Button size="sm" variant={picking ? "default" : "secondary"} aria-pressed={picking} title="Click a pixel to use its color" onClick={() => { setPicking(true); setEraser(false); setMoving(false); }}><Pipette /> Pick color</Button>
         {overlay && <Button size="sm" variant={moving ? "default" : "secondary"} aria-pressed={moving} title="Select the overlay PNG to move or resize it" onClick={() => { setMoving(true); setEraser(false); setPicking(false); }}><Move /> Move overlay</Button>}
         {overlay && <Button size="sm" variant="secondary" title="Delete the PNG overlay and restore the texture underneath" onClick={removeOverlay}><Trash2 /> Delete overlay</Button>}
-        <Button size="sm" variant="secondary" onClick={() => loadPNG("replace")}><ImagePlus /> Replace PNG…</Button>
+        <Button size="sm" variant="secondary" onClick={() => loadPNG("replace")}><ImagePlus /> Replace PNG or GIF…</Button>
         {staged && !decode && <Button size="sm" variant="secondary" disabled={dirty} title={dirty ? "Save or discard the strokes first" : "Change the format, the size or the mipmaps, or use an image of any size"}
           onClick={async () => { const next = await dialogs.open("textureFormat", { brres: savedBytes, name }) as Uint8Array | null; if (next) staged.save(next); }}>Format and size…</Button>}
         <Button size="sm" variant="secondary" onClick={() => loadPNG("overlay")}><ImagePlus /> Overlay PNG…</Button>
@@ -431,8 +451,8 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
         {staged ? <>
           <Button size="sm" variant="ghost" disabled={!history.canUndo} onClick={history.undo} title="Undo the last stroke (Ctrl+Z)"><Undo2 /> Undo</Button>
           <Button size="sm" variant="ghost" disabled={!history.canRedo} onClick={history.redo} title="Redo (Ctrl+Y)"><Redo2 /> Redo</Button>
-          <Button size="sm" variant={dirty ? "default" : "secondary"} disabled={!dirty} onClick={saveStaged} title="Apply the painted texture (Ctrl+S)"><Save /> Save texture</Button>
-          {dirty && <span className="text-[11px] text-muted-foreground">Unsaved</span>}
+          {!saveAtBottom && <Button size="sm" variant={dirty ? "default" : "secondary"} disabled={!dirty} onClick={saveStaged} title="Apply the painted texture (Ctrl+S)"><Save /> Save texture</Button>}
+          {!saveAtBottom && dirty && <span className="text-[11px] text-muted-foreground">Unsaved</span>}
         </> : <>
           <Button size="sm" variant="ghost" disabled={!editor.doc.undoStack.length} onClick={() => editor.cmd("undo")} title="Undo last edit (Ctrl+Z)"><Undo2 /> Undo</Button>
           <Button size="sm" variant="ghost" disabled={!editor.doc.redoStack.length} onClick={() => editor.cmd("redo")} title="Redo last edit (Ctrl+Y)"><Redo2 /> Redo</Button>
@@ -495,6 +515,10 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
         <p className="m-0 flex-1">{staged ? "Strokes stay in this window until Save texture applies them (Undo and Redo step through them); closing with unsaved strokes asks first." : onCommit ? "Paint updates the 3D object after each stroke." : "Paint updates the 3D model as you draw."} Overlay PNG places the PNG over the texture: with Move overlay, drag it to move it and drag the handles to resize it (corners keep the proportions, Shift resizes freely), whenever you want. Merge makes it part of the texture. Replace PNG replaces all the pixels, stretched to the texture. Eraser brings back the original pixels under the brush. Wheel zooms, right-drag moves around.{staged ? "" : " Save the SZS (Ctrl+S) to keep the changes."}</p>
         <span className="shrink-0">Pixel <span ref={pixelReadout} className="tabular-nums">–</span></span>
       </div>
+      {staged && saveAtBottom && <div className="flex shrink-0 items-center justify-end gap-2 border-t pt-2" data-texture-save-bar>
+        {dirty && <span className="text-[11px] text-muted-foreground">Unsaved strokes</span>}
+        <Button size="sm" variant={dirty ? "default" : "secondary"} disabled={!dirty} onClick={saveStaged} title="Apply the painted texture (Ctrl+S)" data-texture-save><Save /> Save texture</Button>
+      </div>}
     </div>
   );
 }
