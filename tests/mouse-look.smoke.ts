@@ -33,11 +33,13 @@ try {
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const clickButton = (text: string) => page.evaluate((t) => { ([...document.querySelectorAll('[role=dialog] button, [role=alertdialog] button')].find((b) => b.textContent?.includes(t)) as HTMLElement)?.click(); }, text);
   // A generated track, as in ui.smoke.ts.
-  await page.evaluate(() => { (window as any).app.cmd('newTrack'); });
+  await page.evaluate(() => { (window as any).app.cmd('newTrack', true); }); // in this window
   await wait(500);
   await clickButton('Generate track');
-  await wait(1500);
+  // Building the model, sky and minimap takes a while: wait for the result, not for a fixed time.
+  await page.waitForFunction(() => [...document.querySelectorAll('[role=dialog] button, [role=alertdialog] button')].some((b) => b.textContent?.includes('Start editing')), { timeout: 180000 });
   await clickButton('Start editing');
+  await page.waitForFunction(() => !document.querySelector('[role=dialog]') && (window as any).app.doc.kmp, { timeout: 60000 });
   await wait(500);
   await page.evaluate(() => (window as any).app.setSetting('hideCursorWhileLooking', true));
   const rect = await page.evaluate(() => {

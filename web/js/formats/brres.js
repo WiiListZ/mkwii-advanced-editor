@@ -245,11 +245,15 @@ function parseMaterial(r, o, name, version) {
       wrapT: r.u32(l + 0x1C),
       minFilter: r.u32(l + 0x20),
       magFilter: r.u32(l + 0x24),
+      lodBias: r.f32(l + 0x28),
+      anisotropy: r.u32(l + 0x2C),
+      biasClamp: r.u8(l + 0x30) !== 0,
+      edgeLod: r.u8(l + 0x31) !== 0,
     });
   }
   // Texture SRT block (version 10/11 layout): flags, matrix mode, 8 x SRT, 8 x effect matrices.
   const srtBase = o + (version >= 10 ? 0x1A8 : 0x1A0);
-  const texMtxMode = r.u32(srtBase + 4);
+  const srtFlags = r.u32(srtBase), texMtxMode = r.u32(srtBase + 4);
   const srt = [];
   for (let i = 0; i < 8; i++) {
     const s = srtBase + 8 + i * 20;
@@ -257,6 +261,8 @@ function parseMaterial(r, o, name, version) {
     srt.push({
       scale: [r.f32(s), r.f32(s + 4)], rot: r.f32(s + 8), trans: [r.f32(s + 12), r.f32(s + 16)],
       mapMode: r.u8(e + 2),
+      // Bit 0: the texture has an SRT; bits 1-3: scale is one, rotation zero, translation zero.
+      enabled: ((srtFlags >> (i * 4)) & 1) !== 0,
     });
   }
   let gx = null;
@@ -268,6 +274,8 @@ function parseMaterial(r, o, name, version) {
     xlu: (flags & 0x80000000) !== 0,
     cull: r.u32(o + 0x18),
     alphaTest: r.u8(o + 0x1C) !== 0,
+    // The same byte: depth is compared before texturing (only right without an alpha test).
+    earlyZ: r.u8(o + 0x1C) !== 0,
     layers,
     srt,
     texMtxMode,

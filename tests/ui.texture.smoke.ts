@@ -58,7 +58,7 @@ try {
   }
   await page.click('button[aria-label="Zoom in"]');
   await page.click('button[aria-label="Zoom in"]');
-  const zoomed = await page.$eval("[data-texture-painter] canvas", (el: HTMLCanvasElement) => ({ actual: el.getBoundingClientRect().width, expected: el.width * 2 }));
+  const zoomed = await page.$eval("[data-texture-painter] canvas", (el: HTMLCanvasElement) => ({ actual: el.offsetWidth, expected: el.width * 2 }) /* layout width: the dialog opens with a scale animation */);
   if (Math.abs(zoomed.actual - zoomed.expected) > 1) throw new Error("Texture zoom failed: " + JSON.stringify(zoomed));
   await page.click('button[aria-label="Zoom out"]');
   await page.click('button[aria-label="Zoom out"]');
@@ -93,7 +93,7 @@ try {
   await page.waitForFunction(() => !!document.querySelector('[data-texture-painter] button[title^="Apply the painted texture"]:not(:disabled)'));
   const stagedBytesSame = await page.evaluate(() => (window as any).app.doc.snapshot().modelBytes === (window as any).__textureBeforeBytes);
   if (!stagedBytesSame) throw new Error("A stroke changed the model before Save texture");
-  await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === "Done")?.click());
+  await page.click('[role="dialog"] button[aria-label="Close"]'); // the texture dialog closes with its X
   await page.waitForFunction(() => document.body.innerText.includes("The painted strokes have not been saved"));
   console.log("Unsaved warning shown");
   await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === "Cancel")?.click());

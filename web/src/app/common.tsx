@@ -26,9 +26,20 @@ const popupOpen = (trigger: Element | null) => {
   return !!top && trigger?.closest("[role=dialog], [role=alertdialog]") !== top;
 };
 
+// A tooltip opens on focus only while the user moves through controls with Tab. Focus given by the
+// app (a dialog focusing its first control when it opens, or the button that opened it when it
+// closes) would otherwise show a tooltip nobody asked for.
+let tabbing = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", (e) => { tabbing = e.key === "Tab"; }, true);
+  window.addEventListener("pointerdown", () => { tabbing = false; }, true);
+}
+const wanted = (trigger: Element | null) => !!trigger && (tabbing || trigger.matches(":hover"));
+
 export function Hint({ title, text, shortcut, side, wrap, hoverable = true, children }: { title?: string; text?: string; shortcut?: string; side?: "top" | "bottom" | "left" | "right"; wrap?: boolean; hoverable?: boolean; children: React.ReactElement }) {
   const [open, setOpen] = React.useState(false);
   const trigger = React.useRef<React.ElementRef<typeof TooltipTrigger>>(null);
+  const content = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
     if (!open) return;
     const close = () => setOpen(false);
@@ -36,13 +47,21 @@ export function Hint({ title, text, shortcut, side, wrap, hoverable = true, chil
     popups.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["role", "data-state"] });
     window.addEventListener("pointerdown", close, true);
     window.addEventListener("keydown", close, true);
-    return () => { popups.disconnect(); window.removeEventListener("pointerdown", close, true); window.removeEventListener("keydown", close, true); };
+    // Radix closes a tooltip on the first mouse move after leaving it: a pointer that jumps off and
+    // stops, or goes out of the window, would leave it there. One opened with Tab stays with the focus.
+    const byKeyboard = tabbing;
+    let away = 0;
+    const watch = byKeyboard ? 0 : window.setInterval(() => {
+      away = trigger.current?.matches(":hover") || content.current?.matches(":hover") ? 0 : away + 1;
+      if (away >= 3) close();
+    }, 150);
+    return () => { window.clearInterval(watch); popups.disconnect(); window.removeEventListener("pointerdown", close, true); window.removeEventListener("keydown", close, true); };
   }, [open]);
   if (!title && !text) return children;
   return (
-    <Tooltip open={open} disableHoverableContent={!hoverable} onOpenChange={(o) => setOpen(o && !popupOpen(trigger.current))}>
+    <Tooltip open={open} disableHoverableContent={!hoverable} onOpenChange={(o) => setOpen(o && !popupOpen(trigger.current) && wanted(trigger.current))}>
       <TooltipTrigger ref={trigger} asChild>{wrap ? <span className="inline-flex max-w-full">{children}</span> : children}</TooltipTrigger>
-      <TooltipContent side={side} style={!hoverable ? { pointerEvents: "none" } : undefined}>
+      <TooltipContent ref={content} side={side} style={!hoverable ? { pointerEvents: "none" } : undefined}>
         {title && (
           <div className="mb-0.5 flex items-center justify-between gap-3 font-semibold text-foreground">
             {title}

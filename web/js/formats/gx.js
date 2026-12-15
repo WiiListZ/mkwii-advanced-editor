@@ -98,6 +98,7 @@ export function parseGXMaterial(r, o, version) {
     alphaTest: { ref0: bits(ac, 0, 8) / 255, ref1: bits(ac, 8, 8) / 255, comp0: bits(ac, 16, 3), comp1: bits(ac, 19, 3), op: bits(ac, 22, 2) },
     blend: { enabled: !!bits(blend, 0, 1), logic: !!bits(blend, 1, 1), dst: bits(blend, 5, 3), src: bits(blend, 8, 3), subtract: !!bits(blend, 11, 1), colorUpdate: !!bits(blend, 3, 1), alphaUpdate: !!bits(blend, 4, 1) },
     zmode: { test: !!bits(z, 0, 1), func: bits(z, 1, 3), write: !!bits(z, 4, 1) },
+    dstAlpha: bp.has(0x42) ? { enabled: !!bits(bp.get(0x42), 8, 1), value: bits(bp.get(0x42), 0, 8) } : null,
   };
 }
 

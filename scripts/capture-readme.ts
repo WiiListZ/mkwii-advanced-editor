@@ -12,7 +12,7 @@ mkdirSync(output, { recursive: true });
 const frames = join(output, "frames");
 mkdirSync(frames, { recursive: true });
 const settings = mkdtempSync(join(tmpdir(), "mkwii-readme-"));
-await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, workspace: game, animations: true }));
+await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, workspace: game, animations: true, discordActivity: false }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 const port: number = await new Promise((resolve) => {
   worker.onmessage = (event) => event.data?.type === "ready" && resolve(event.data.port);
@@ -36,6 +36,12 @@ const screens = join(output, "text-screens");
 mkdirSync(screens, { recursive: true });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const shot = async (name: string) => { await pause(450); await page.screenshot({ path: join(output, name) }); console.log(name); };
+// From above, "Frame track" looks down past the edge of the sky's dome: a lower view has the sky in it.
+const withSky = () => page.evaluate(() => {
+  const vp = (window as any).app.viewport, target = vp.controls.target, eye = vp.camera.position;
+  eye.y = target.y + (eye.y - target.y) * .5;
+  vp.camera.lookAt(target); vp.controls.update(); vp.needsRender = true;
+});
 const frame = async (name: string) => {
   await pause(90);
   const element = await page.$("[data-panel-id=viewport]");
@@ -68,6 +74,8 @@ try {
     document.querySelector<HTMLElement>("[data-outliner]")!.scrollTop = 0;
   });
   await pause(3500);
+  await withSky();
+  await page.evaluate(() => { document.querySelector<HTMLElement>("[data-outliner]")!.scrollTop = 0; });
   await shot("editor-elements.png");
   await page.evaluate(() => {
     const app = (window as any).app;
@@ -76,6 +84,14 @@ try {
     app.viewport.scheduleRebuild();
     app.viewport.applyDisplayMode();
     app.viewport.frameAll(true);
+  });
+  // Every section closed, from the top of the list.
+  await page.evaluate(async () => {
+    for (const name of ["Track model", "Enemy Routes (CPU)", "Item Routes", "Checkpoints", "Objects", "Areas"]) {
+      [...document.querySelectorAll<HTMLElement>("[data-outliner] span")].find((element) => element.textContent?.trim() === name)?.click();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    document.querySelector<HTMLElement>("[data-outliner]")!.scrollTop = 0;
   });
   await pause(900);
   await shot("editor.png");
@@ -103,7 +119,7 @@ try {
   await page.click('[role=tablist][aria-label="Collision mode"] [role=tab]:nth-child(2)');
   await shot("collision.png");
 
-  await page.click('[role=tablist][aria-label="Collision mode"] [role=tab]:nth-child(3)');
+  await page.click('[role=tablist][aria-label="Collision mode"] [role=tab]:nth-child(1)');
   await page.evaluate(() => {
     const app = (window as any).app, vp = app.viewport;
     app.setSetting("displayMode", "both");

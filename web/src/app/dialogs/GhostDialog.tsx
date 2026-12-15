@@ -13,6 +13,7 @@ import { api } from "../../../js/api.js";
 import { CHARACTERS, VEHICLES } from "../../../js/formats/params.js";
 import { buildRKG, CONTROLLERS, COUNTDOWN_FRAMES, COURSE_NAMES, FRAMES_PER_SECOND, ghostClock, inputFrames, inputsAtFrame, parseRKG, timeText } from "../../../js/formats/rkg.js";
 import { dialogs } from "../dialogs-store";
+import { lapStarts, timeText as raceClock } from "../DrivePreview";
 import { editor } from "../editor";
 import { NumberField } from "../number-field";
 import { SelectBox } from "@/components/ui/select-box";
@@ -68,8 +69,13 @@ function TimeField({ label, value, onChange }: { label: string; value: any; onCh
 
 // What was pressed, along the race: one lane per button, and the stick as two lines.
 const TIMELINE_HEIGHT = 120;
-function Timeline({ inputs, frame, total, onSeek, height = TIMELINE_HEIGHT }: { inputs: any; frame: number; total: number; onSeek: (frame: number) => void; height?: number }) {
+// A click jumps there, dragging moves through the race, and the lines are where each lap starts.
+function Timeline({ ghost, frame, total, onSeek, onHold, height = TIMELINE_HEIGHT }: { ghost: any; frame: number; total: number; onSeek: (frame: number) => void; onHold: (held: boolean) => void; height?: number }) {
+  const { inputs } = ghost;
   const canvas = React.useRef<HTMLCanvasElement>(null);
+  const [hover, setHover] = React.useState<number | null>(null);
+  const dragging = React.useRef(false);
+  const laps = React.useMemo(() => lapStarts(ghost, total), [ghost, total]);
   React.useLayoutEffect(() => {
     const c = canvas.current, ctx = c?.getContext("2d");
     if (!c || !ctx) return;
@@ -104,14 +110,22 @@ function Timeline({ inputs, frame, total, onSeek, height = TIMELINE_HEIGHT }: { 
     };
     stick(4, "#fb7185"); stick(0, "#e5e7eb");
   }, [inputs, total, height]);
-  const seek = (e: React.PointerEvent<HTMLDivElement>) => {
+  const frameAt = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    onSeek(Math.max(0, Math.min(total - 1, Math.round((e.clientX - rect.left) / rect.width * total))));
+    return Math.max(0, Math.min(total - 1, Math.round((e.clientX - rect.left) / rect.width * total)));
   };
-  return <div className="relative w-full shrink-0 cursor-pointer touch-none overflow-hidden rounded border" style={{ height }}
-    onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); seek(e); }} onPointerMove={(e) => { if (e.buttons & 1) seek(e); }}>
+  const release = () => { if (!dragging.current) return; dragging.current = false; onHold(false); };
+  const hovered = hover === null ? null : ghostClock(ghost, hover);
+  return <div className="relative w-full shrink-0 cursor-pointer touch-none overflow-hidden rounded border" style={{ height }} data-ghost-timeline
+    onPointerDown={(e) => { if (e.button !== 0) return; e.currentTarget.setPointerCapture(e.pointerId); dragging.current = true; onHold(true); onSeek(frameAt(e)); }}
+    onPointerMove={(e) => { const f = frameAt(e); setHover(f); if (dragging.current) onSeek(f); }}
+    onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release} onPointerLeave={() => setHover(null)}>
     <canvas ref={canvas} aria-label="Ghost inputs over time" className="block w-full" style={{ height }} />
+    {laps.map((s) => <div key={s.lap} className="pointer-events-none absolute inset-y-0 border-l border-dashed border-white/35 pl-1 text-[10px] leading-none text-white/60" style={{ left: `${s.frame / total * 100}%` }} data-ghost-lap={s.lap}><span className="absolute bottom-0.5 whitespace-nowrap">Lap {s.lap}</span></div>)}
     <div className="pointer-events-none absolute inset-y-0 w-px bg-white" style={{ left: `${frame / total * 100}%` }} data-ghost-playhead />
+    {hovered && <div className={`pointer-events-none absolute top-1 whitespace-nowrap rounded border bg-popover px-1.5 py-0.5 text-[11px] tabular-nums text-popover-foreground shadow ${hover! > total / 2 ? "-translate-x-full -ml-1.5" : "ml-1.5"}`} style={{ left: `${hover! / total * 100}%` }} data-ghost-hover>
+      {hovered.clock < 0 ? "Countdown" : `Lap ${hovered.lap} · ${raceClock(hovered.clock)}`}
+    </div>}
   </div>;
 }
 
@@ -160,14 +174,18 @@ function GhostPreview({ ghost, onFrame, inline = true }: { ghost: any; onFrame?:
   const [playing, setPlaying] = React.useState(false);
   const [speed, setSpeed] = React.useState(1);
   const shown = Math.min(frame, total - 1);
+  // Where the race is, between frames too: a click on the timeline moves it and it plays on from there.
+  const position = React.useRef(0), holding = React.useRef(false);
+  const jump = (to: number) => { position.current = to; setFrame(to); };
   React.useEffect(() => {
     if (!playing) return;
-    let handle = 0, last = performance.now(), position = shown;
+    let handle = 0, last = performance.now();
+    position.current = Math.min(position.current, total - 1);
     const step = (now: number) => {
-      position += (now - last) / 1000 * FRAMES_PER_SECOND * speed;
+      if (!holding.current) position.current += (now - last) / 1000 * FRAMES_PER_SECOND * speed;
       last = now;
-      if (position >= total - 1) { setFrame(total - 1); setPlaying(false); return; }
-      setFrame(Math.floor(position));
+      if (!holding.current && position.current >= total - 1) { jump(total - 1); setPlaying(false); return; }
+      setFrame(Math.floor(position.current));
       handle = requestAnimationFrame(step);
     };
     handle = requestAnimationFrame(step);
@@ -180,10 +198,11 @@ function GhostPreview({ ghost, onFrame, inline = true }: { ghost: any; onFrame?:
     return `${value < 0 ? "-" : ""}${minutes}:${(size - minutes * 60).toFixed(3).padStart(6, "0")}`;
   };
   const togglePlay = () => {
-    if (!playing && shown >= total - 1) setFrame(0);
+    if (!playing && shown >= total - 1) jump(0);
     setPlaying(!playing);
   };
-  const seek = (next: number) => { setPlaying(false); setFrame(next); };
+  // The frame buttons and arrow keys stop on the frame they reach.
+  const seek = (next: number) => { setPlaying(false); jump(next); };
   // Space plays and pauses. In the 3D window nothing else wants it. In the ghost editor it stays with
   // whatever has the focus, such as a field being typed in, and with any window opened over this one.
   // The left and right arrows go back and forward one frame (ten with Shift), wherever a field, a list
@@ -252,7 +271,7 @@ function GhostPreview({ ghost, onFrame, inline = true }: { ghost: any; onFrame?:
     </div>
     <div className="flex flex-col">
       {!inline && handle}
-      <Timeline inputs={ghost.inputs} frame={shown} total={total} onSeek={seek} height={layout.height} />
+      <Timeline ghost={ghost} frame={shown} total={total} onSeek={jump} onHold={(value) => { holding.current = value; }} height={layout.height} />
       {inline && handle}
     </div></>}
     <div className="flex flex-wrap items-center gap-1.5">

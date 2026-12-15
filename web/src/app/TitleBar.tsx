@@ -1,12 +1,12 @@
 import * as React from "react";
 import {
-  Archive, ArrowDownToDot, ArrowDownToLine, ArrowLeftRight, AudioLines, BookOpen, Box, Boxes, BrickWall, Bug, ChevronDown, ChevronLeft, ChevronRight,
+  Archive, ArrowDownToDot, CarFront, ArrowDownToLine, ArrowLeftRight, AudioLines, BookOpen, Box, Boxes, BrickWall, Bug, ChevronDown, ChevronLeft, ChevronRight,
   CircleHelp, Clapperboard, Cloud, Flame, ClipboardPaste, Compass, Copy, CopyPlus, Crosshair, Eye, FileOutput, FilePlus2, FileText, FileX, Flag, FlipHorizontal2,
   FolderCog, FolderOpen, Github, GraduationCap, History, House, Image as ImageIcon, ImageOff, ImagePlus, Import, Info, Keyboard, Languages, Layers,
   Lightbulb, Link, ListChecks, ListOrdered, Map as MapIcon, MapPin, Maximize, Minus, Mountain, PackageOpen, PackagePlus, Paintbrush, Pencil, Play, Plus, Puzzle, Redo2, Route, Save, SaveAll,
   Settings as SettingsIcon, Shapes, SlidersHorizontal, ShieldCheck, Sparkles, Square, SquareX, StretchHorizontal, Trash2, Undo2, Video, X,
   ScrollText, Download, Trophy,
-  Film,
+  Film, Rocket, Rows3, Unlink,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -182,7 +182,7 @@ export function TitleBar() {
       <img src="icon.png" className="size-5 select-none" alt="" draggable={false} />
       <span className="mr-2 ml-1 whitespace-nowrap text-[13px] font-semibold tracking-tight">MKWii Advanced Editor</span>
       <span className="-ml-2 mr-2 text-[10px] text-muted-foreground">v{APP_VERSION}</span>
-      {ed.ghostView && <span className="text-xs text-muted-foreground">Ghost preview (beta)</span>}
+      {ed.ghostView && <span className="text-xs text-muted-foreground">{ed.ghostView.preview ? "Drive preview" : "Ghost preview (beta)"}</span>}
       {!ed.homeVisible && !ed.ghostView && <button type="button" aria-label="Home" title="Home" onClick={cmd("home")}
         className="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
         <House className="size-3.5" /><span className="hidden lg:inline">Home</span>
@@ -225,6 +225,8 @@ export function TitleBar() {
                   <MenubarItem onSelect={cmd("gameObjects")}><Boxes /> Object from a track or 3D model…</MenubarItem>
                   <MenubarItem onSelect={cmd("importKMP")}><Route /> KMP (replace course data)…</MenubarItem>
                   <MenubarItem onSelect={cmd("importKCL")}><BrickWall /> KCL (replace collision)…</MenubarItem>
+                  <MenubarItem onSelect={cmd("importKMPJson")}><Route /> KMP from JSON…</MenubarItem>
+                  <MenubarItem onSelect={cmd("importKCLJson")}><BrickWall /> KCL from JSON…</MenubarItem>
                   <MenubarItem onSelect={cmd("importOBJCollision")}><Shapes /> OBJ as collision…</MenubarItem>
                 </MenubarSubContent>
               </MenubarSub>
@@ -233,6 +235,8 @@ export function TitleBar() {
                 <MenubarSubContent>
                   <MenubarItem onSelect={cmd("exportKMP")}><Route /> course.kmp…</MenubarItem>
                   <MenubarItem onSelect={cmd("exportKCL")}><BrickWall /> course.kcl…</MenubarItem>
+                  <MenubarItem onSelect={cmd("exportKMPJson")}><Route /> course.kmp as JSON…</MenubarItem>
+                  <MenubarItem onSelect={cmd("exportKCLJson")}><BrickWall /> course.kcl as JSON…</MenubarItem>
                   <MenubarItem onSelect={cmd("exportKCLObj")}><Shapes /> Collision as OBJ…</MenubarItem>
                   <MenubarItem onSelect={cmd("exportModelBrres")} disabled={!d.szs}><Box /> Track model (course_model.brres)…</MenubarItem>
                   <MenubarItem onSelect={cmd("exportModel3D")} disabled={!d.szs}><ImageIcon /> Track model with textures (DAE / OBJ)…</MenubarItem>
@@ -263,6 +267,16 @@ export function TitleBar() {
             <MenubarItem onSelect={cmd("snapGround")}><ArrowDownToLine /> Snap to ground <MenubarShortcut>G</MenubarShortcut></MenubarItem>
             <MenubarItem onSelect={cmd("alignRoute")}><Compass /> Align rotation to route</MenubarItem>
             <MenubarItem onSelect={cmd("distribute")}><StretchHorizontal /> Distribute evenly</MenubarItem>
+            <MenubarItem onSelect={cmd("fillBetween")}><Rows3 /> Fill in between…</MenubarItem>
+            <MenubarSub>
+              <MenubarSubTrigger><Route /> Routes</MenubarSubTrigger>
+              <MenubarSubContent>
+                <MenubarItem onSelect={cmd("makeFirst")}><Flag /> Make first point</MenubarItem>
+                <MenubarItem onSelect={cmd("billRoute")}><Rocket /> Make Bullet Bill way</MenubarItem>
+                <MenubarItem onSelect={cmd("unlink")}><Unlink /> Unlink selected groups</MenubarItem>
+              </MenubarSubContent>
+            </MenubarSub>
+            <MenubarItem onSelect={cmd("selectSameType")}><ListChecks /> Select areas or cameras of the same type</MenubarItem>
             <MenubarSeparator />
             <MenubarItem onSelect={cmd("stageSettings")}><Flag /> Track settings…</MenubarItem>
           </MenubarContent>
@@ -292,6 +306,7 @@ export function TitleBar() {
             <MenubarItem onSelect={() => vp?.frameAll()}><Maximize /> Frame whole track <MenubarShortcut>Home</MenubarShortcut></MenubarItem>
             <MenubarItem onSelect={() => vp?.focusSelection()}><Crosshair /> Focus selection <MenubarShortcut>F</MenubarShortcut></MenubarItem>
             <MenubarItem onSelect={() => vp?.topView()}><ArrowDownToDot /> Top view <MenubarShortcut>T</MenubarShortcut></MenubarItem>
+            <MenubarItem onSelect={cmd("drivePreview")}><CarFront /> Drive preview (kart size)</MenubarItem>
             <MenubarSeparator />
             <MenubarSub>
               <MenubarSubTrigger><Layers /> Layers</MenubarSubTrigger>
@@ -331,6 +346,7 @@ export function TitleBar() {
             {!home && <MenubarItem onSelect={cmd("effects")} disabled={!d.szs}><Sparkles /> Effects of this track…</MenubarItem>}
             {!home && <MenubarItem onSelect={cmd("lighting")} disabled={!d.szs}><Lightbulb /> Lighting of this track…</MenubarItem>}
             {!home && <MenubarItem onSelect={cmd("fog")} disabled={!d.szs}><Cloud /> Fog of this track…</MenubarItem>}
+            {!home && <MenubarItem onSelect={cmd("postEffects")} disabled={!d.szs}><Sparkles /> Bloom and depth of field…</MenubarItem>}
             <MenubarItem onSelect={cmd("workspaceEffects")} disabled={!ed.workspace()}><Flame /> Effects in the game folder…</MenubarItem>
             <MenubarItem onSelect={cmd("gameParams")}><SlidersHorizontal /> Game data…</MenubarItem>
             <MenubarItem onSelect={cmd("riivolution")}><PackagePlus /> Riivolution mod…</MenubarItem>

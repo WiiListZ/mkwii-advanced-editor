@@ -1,6 +1,6 @@
 import { roadFrames, sampleSpline, trackSamples } from './trackgen.js';
 import { uncoveredStartGrid } from './start-grid.js';
-import { shortcutSpan } from './track-branches.js';
+import { startBlocksShortcut } from './track-branches.js';
 
 // Rounds the curves of a layout already drawn, in plan only: heights, widths and curve radii stay
 // on their points. Taubin's two steps do not shrink the track as it smooths. Level 1 to 10.
@@ -79,17 +79,32 @@ export function startLayoutAt(points, params, index) {
   };
 }
 
+// Whether a shortcut of the layout skips the start line or has an end too close to it, so the
+// generator would leave it out.
+export function startInShortcut(points, params) {
+  if (!params.shortcuts?.length || points.length < 3) return false;
+  const { samples, sampleStep } = trackSamples(points, params);
+  return params.shortcuts.some((s) => startBlocksShortcut(s, samples.length, { ...params, step: sampleStep }));
+}
+
 // The twelve karts line up straight behind the start line, so a start on a bend leaves some of
-// them off the road; and a shortcut must not skip the start line. This finds the place nearest the
-// current start, along the lap either way, where the grid fits outside every shortcut: a road
-// point, or else a new point halfway between two. Null if none does.
-export function moveStartToFit(points, params) {
+// them off the road; and a shortcut must not skip the start line nor end right at it. This finds
+// the place nearest the current start, along the lap either way, where the grid fits outside every
+// shortcut: a road point, or else a new point halfway between two. Null if none does.
+// allowCramped: with no such place, the place outside every shortcut where the fewest karts of the
+// grid are off the road, with `cramped` set to how many are.
+export function moveStartToFit(points, params, { allowCramped = false } = {}) {
   const n = points.length;
   if (n < 3) return null;
+  let best = null;
   const fits = (candidate) => {
     const { samples, sampleStep } = trackSamples(candidate.points, candidate.params);
-    if ((candidate.params.shortcuts || []).some((s) => shortcutSpan(s).crossesStart)) return false;
-    return samples.length > 0 && !uncoveredStartGrid(roadFrames(samples, { ...candidate.params, step: sampleStep })).length;
+    if (!samples.length) return false;
+    const settings = { ...candidate.params, step: sampleStep };
+    if ((candidate.params.shortcuts || []).some((s) => startBlocksShortcut(s, samples.length, settings))) return false;
+    const off = uncoveredStartGrid(roadFrames(samples, settings)).length;
+    if (allowCramped && off && (!best || off < best.cramped)) best = { ...candidate, cramped: off };
+    return !off;
   };
   const curve = sampleSpline(points, 200);
   const placeAt = (parameter) => {
@@ -111,5 +126,5 @@ export function moveStartToFit(points, params) {
     const moved = startLayoutAt(layout, params, index);
     if (fits(moved)) return moved;
   }
-  return null;
+  return best;
 }

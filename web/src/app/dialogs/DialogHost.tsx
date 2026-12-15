@@ -1,6 +1,6 @@
 import * as React from "react";
 import {
-  BookOpen, BrickWall, CircleCheck, Download, FileJson, FilePlus2, FolderOpen, GraduationCap, Keyboard, Package, Puzzle, Replace, Rocket, Trash2, Trophy,
+  BookOpen, BrickWall, CarFront, CircleCheck, Download, FileJson, FilePlus2, FolderOpen, GraduationCap, Keyboard, Package, Puzzle, Replace, Rocket, Trash2, Trophy,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -42,6 +42,7 @@ import { SettingsPanel } from "../panels/SettingsPanel";
 import { TextureEditorDialog, TrackSettingsEditor } from "../panels/Inspector";
 import { ObjectPreview } from "../panels/ObjectPreview";
 import { ObjectDocumentationView } from "../panels/ObjectDocumentationView";
+import { ScalePicker, TRACK_LENGTH, kartsText, sizeText } from "../model-size";
 import { ObjectDocumentationEditor } from "./ObjectDocumentationEditor";
 import { documentationStatus, STATUS_LABELS } from "../../../js/data/object-documentation.js";
 import { ObjectAppearanceDialog, ObjectTextureEditorDialog } from "../panels/ObjectAppearance";
@@ -51,6 +52,7 @@ import { GhostDialog } from "./GhostDialog";
 import { GhostRecordDialog } from "./GhostRecordDialog";
 import { GhostReplayDialog } from "./GhostReplayDialog";
 import { FogDialog } from "./FogDialog";
+import { PostEffectDialog } from "./PostEffectDialog";
 import { VersionsDialog } from "./VersionsDialog";
 import { TrackCompareDialog } from "./TrackCompareDialog";
 import { TrackGhostsDialog } from "./TrackGhostsDialog";
@@ -76,7 +78,7 @@ import { NumberField } from "../number-field";
 import { APP_VERSION, DISCORD_URL, DiscordIcon, UpdateControls } from "../updates";
 
 // Windows that can hold unsaved work: they close only through their own buttons, which ask first.
-const GUARDED = ["vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution", "archive", "textureEditor", "objectTextureEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "skeletonEditor"];
+const GUARDED = ["generator", "vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution", "archive", "textureEditor", "objectTextureEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "skeletonEditor"];
 
 export function DialogHost() {
   const stack = useDialogStack();
@@ -116,6 +118,7 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             {entry.kind === "confirm" && <AlertDialogCancel onClick={() => close(false)}>{p.cancelLabel || "Cancel"}</AlertDialogCancel>}
+            {p.otherLabel && <AlertDialogAction className="bg-secondary text-secondary-foreground hover:bg-secondary/80" onClick={() => close("other")}>{p.otherLabel}</AlertDialogAction>}
             <AlertDialogAction destructive={p.destructive} onClick={() => close(true)}>{p.confirmLabel || "OK"}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -123,7 +126,7 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
     );
   }
   const sizes: Record<string, string> = {
-    generator: "max-w-[1180px]", cups: "flex h-[min(960px,98vh)] max-w-[min(1240px,97vw)] flex-col overflow-hidden", cupsApply: "max-w-[600px]", objectDocsEditor: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", thp: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", help: "max-w-[920px]", preferences: "max-w-[760px]", szs: "max-w-[760px]", modelParts: "max-w-[1180px]", gameObjects: "max-w-[1180px]", settings: "max-w-[620px] p-0 gap-0", trackSettings: "max-w-[520px]", importDrop: "max-w-[480px]", gameText: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", riivolution: "flex h-[min(1000px,94vh)] max-w-[min(1400px,96vw)] flex-col overflow-hidden", audio: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", assetEditor: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", assetTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", workspace: "max-w-[560px]", textureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectAppearance: "max-w-[860px]", archive: "flex h-[min(820px,90vh)] max-w-[min(1000px,94vw)] flex-col overflow-hidden", menuResource: "flex h-[min(800px,92vh)] max-w-[min(1150px,96vw)] flex-col overflow-hidden", effects: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", params: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", skeletonEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", sky: "flex h-[min(900px,92vh)] max-w-[min(1300px,95vw)] flex-col overflow-hidden", minimap: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", ghosts: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", ghostRecord: "flex h-[min(720px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", ghostReplay: "max-w-[560px]", trackGhosts: "flex h-[min(720px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", materials: "flex h-[min(860px,94vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", primitive: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", animatedTexture: "max-w-[640px]", welcome: "max-w-[920px]", effectSource: "flex h-[min(720px,92vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", sculpt: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", mapColour: "max-w-[440px]", fog: "flex h-[min(620px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", versions: "flex h-[min(560px,90vh)] max-w-[640px] flex-col overflow-hidden", trackCompare: "flex h-[min(700px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", animationChoice: "max-w-[480px]", importObj: "max-w-[680px]", objectPicker: "max-w-[820px] p-0 gap-0", saveCheck: "max-w-[640px]", ambientSound: "max-w-[560px]", addEffect: "max-w-[560px]", vertexEditor: "flex h-[min(760px,94vh)] max-w-[min(980px,96vw)] flex-col overflow-hidden", textureFormat: "max-w-[560px]", scene: "flex h-[min(760px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", animationEditor: "flex h-[min(900px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden",
+    generator: "max-w-[1180px]", cups: "flex h-[min(960px,98vh)] max-w-[min(1240px,97vw)] flex-col overflow-hidden", cupsApply: "max-w-[600px]", objectDocsEditor: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", thp: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", help: "max-w-[920px]", preferences: "max-w-[760px]", szs: "max-w-[760px]", modelParts: "max-w-[1180px]", gameObjects: "max-w-[1180px]", settings: "max-w-[620px] p-0 gap-0", trackSettings: "max-w-[520px]", importDrop: "max-w-[480px]", gameText: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", riivolution: "flex h-[min(1000px,94vh)] max-w-[min(1400px,96vw)] flex-col overflow-hidden", audio: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", assetEditor: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", assetTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", workspace: "max-w-[560px]", textureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectAppearance: "max-w-[860px]", archive: "flex h-[min(820px,90vh)] max-w-[min(1000px,94vw)] flex-col overflow-hidden", menuResource: "flex h-[min(800px,92vh)] max-w-[min(1150px,96vw)] flex-col overflow-hidden", effects: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", params: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", skeletonEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", sky: "flex h-[min(900px,92vh)] max-w-[min(1300px,95vw)] flex-col overflow-hidden", minimap: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", ghosts: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", ghostRecord: "flex h-[min(720px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", ghostReplay: "max-w-[560px]", trackGhosts: "flex h-[min(720px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", materials: "flex h-[min(860px,94vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", primitive: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", animatedTexture: "max-w-[640px]", welcome: "max-w-[920px]", effectSource: "flex h-[min(720px,92vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", sculpt: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", mapColour: "max-w-[440px]", fog: "flex h-[min(620px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", postEffects: "flex h-[min(620px,92vh)] max-w-[min(820px,96vw)] flex-col overflow-hidden", versions: "flex h-[min(560px,90vh)] max-w-[640px] flex-col overflow-hidden", trackCompare: "flex h-[min(700px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", animationChoice: "max-w-[480px]", importObj: "max-w-[680px]", objectPicker: "max-w-[820px] p-0 gap-0", saveCheck: "max-w-[640px]", ambientSound: "max-w-[560px]", addEffect: "max-w-[560px]", vertexEditor: "flex h-[min(760px,94vh)] max-w-[min(980px,96vw)] flex-col overflow-hidden", textureFormat: "max-w-[560px]", scene: "flex h-[min(760px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", animationEditor: "flex h-[min(900px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden",
   };
   const body = (() => {
     switch (entry.kind) {
@@ -180,6 +183,7 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
       case "animatedTexture": return <AnimatedTextureDialog close={close} texture={p.texture} width={p.width} height={p.height} frames={p.frames} durations={p.durations} frameBytes={p.frameBytes} playback={p.playback} />;
       case "mapColour": return <MapColourDialog close={close} />;
       case "fog": return <FogDialog close={close} />;
+      case "postEffects": return <PostEffectDialog close={close} />;
       case "versions": return <VersionsDialog close={close} />;
       case "saveCheck": return <SaveCheckDialog close={close} />;
       case "trackCompare": return <TrackCompareDialog result={p.result} label={p.label} close={close} />;
@@ -189,6 +193,7 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
       case "params": return <ParamsDialog {...p} close={close} />;
       case "skeletonEditor": return <SkeletonEditorDialog {...p} close={close} />;
       case "importDrop": return <ImportDropDialog names={p.names} extra={p.extra} close={close} />;
+      case "modelScale": return <ModelScaleDialog name={p.name} size={p.size} close={close} />;
       case "animationChoice": return <AnimationChoiceDialog file={p.file} animations={p.animations} purpose={p.purpose} close={close} />;
       case "trackSettings": return (
         <>
@@ -207,7 +212,7 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
   })();
   return (
     <Dialog open={!entry.closing} onOpenChange={(o) => !o && !GUARDED.includes(entry.kind) && close(null)}>
-      <DialogContent className={sizes[entry.kind]} onOpenAutoFocus={entry.kind === "about" ? (e) => e.preventDefault() : undefined} onEscapeKeyDown={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} onPointerDownOutside={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} hideClose={["welcome", "effectSource", "animatedTexture", "ambientSound", "addEffect", "vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "objectPicker", "textureEditor", "objectTextureEditor", "archive", "menuResource", "skeletonEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution"].includes(entry.kind)}><DialogErrorBoundary close={() => close(null)}>{body}</DialogErrorBoundary></DialogContent>
+      <DialogContent className={sizes[entry.kind]} onOpenAutoFocus={entry.kind === "about" ? (e) => e.preventDefault() : undefined} onEscapeKeyDown={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} onPointerDownOutside={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} hideClose={["generator", "welcome", "effectSource", "animatedTexture", "ambientSound", "addEffect", "vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "objectPicker", "textureEditor", "objectTextureEditor", "archive", "menuResource", "skeletonEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution"].includes(entry.kind)}><DialogErrorBoundary close={() => close(null)}>{body}</DialogErrorBoundary></DialogContent>
     </Dialog>
   );
 }
@@ -242,6 +247,33 @@ function ImportDropDialog({ names, extra, close }: { names: string[]; extra: num
       <DialogFooter>
         <Button variant="outline" onClick={() => close(null)}>Cancel</Button>
         <Button onClick={() => close({ dontAsk })}>Import</Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+// Right after a 3D model is imported: how big it should be. Models made elsewhere seldom are the
+// game's size; a track drawn in metres is a hundred times too small.
+function ModelScaleDialog({ name, size, close }: { name: string; size: number[]; close: (v: any) => void }) {
+  const longest = Math.max(...size, 1);
+  const [factor, setFactor] = React.useState(1);
+  const [dontAsk, setDontAsk] = React.useState(false);
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>How big should {name} be?</DialogTitle>
+        <DialogDescription>
+          As imported it is {sizeText(size)} units (width × height × depth), {kartsText(longest)} long. In Mario Kart Wii a kart is about 150 units wide and most tracks are {TRACK_LENGTH[0].toLocaleString()} to {TRACK_LENGTH[1].toLocaleString()} units long. A model made in metres is usually a hundred times too small.
+        </DialogDescription>
+      </DialogHeader>
+      <ScalePicker longest={longest} factor={factor} onFactor={setFactor} />
+      <p className="m-0 text-xs text-muted-foreground">It grows from the middle of its base, so it stays on the point it was placed on. You can change it later: the Inspector shows its size and has Scale, and Alt + click selects one piece of it.</p>
+      <label className="flex cursor-pointer items-center gap-2 text-[13px]">
+        <Checkbox checked={dontAsk} onCheckedChange={(v) => setDontAsk(!!v)} /> Don't ask after each import
+      </label>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => close({ factor: 1, dontAsk })}>Keep this size</Button>
+        <Button disabled={Math.abs(factor - 1) < 1e-9} onClick={() => close({ factor, dontAsk })}>Scale ×{+factor.toPrecision(4)}</Button>
       </DialogFooter>
     </>
   );
@@ -696,6 +728,7 @@ function TrackCreatedDialog({ length, tris, keptSzs, close }: { length: number; 
       </ol>
       <DialogFooter>
         <Button variant="secondary" onClick={() => { close(true); void dialogs.open("cups", {}); }}><Trophy /> Cups and tracks…</Button>
+        <Button variant="secondary" title="A kart at its real size drives the new track: see how big it is for the player. Esc goes back to editing." onClick={() => { close(true); setTimeout(() => void editor.cmd("drivePreview"), 200); }}><CarFront /> Drive it</Button>
         <Button onClick={() => close(true)}>Start editing</Button>
       </DialogFooter>
     </>

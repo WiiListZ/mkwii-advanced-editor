@@ -3,7 +3,7 @@ import { validate } from "../web/js/editor/validate.js";
 import { addReplayCameras } from "../web/js/editor/cameras.js";
 import { smoothLayout } from "../web/js/editor/layout-points.js";
 import { buildKMP, parseKMP } from "../web/js/formats/kmp.js";
-import { DEFAULT_PARAMS, PRESETS, TRACK_BASE_HEIGHT, generateTrack, layoutIssues, pointsFromStroke, reverseLayout, roadFrames, sampleSpline, scaleLayout, trackSamples } from "../web/js/editor/trackgen.js";
+import { DEFAULT_PARAMS, PRESETS, TRACK_BASE_HEIGHT, generateTrack, layoutIssues, pointsFromStroke, reverseLayout, reversePlacements, roadFrames, sampleSpline, scaleLayout, trackSamples } from "../web/js/editor/trackgen.js";
 import { buildKCL, parseKCL, kclLookup } from "../web/js/formats/kcl.js";
 import { HeightMap } from "../web/js/editor/heightmap.js";
 
@@ -105,7 +105,7 @@ test("road width changes the exported model and collision together", () => {
     const rebuilt = parseKCL(buildKCL(out.verts, out.flags));
     for (let i = 0; i < rebuilt.count; i++) if ((rebuilt.flags[i] & 31) === 0) {
       // The KCL's shared float32 normals reconstruct the model within one
-      // game unit (a kart is about 300 units wide).
+      // game unit (a kart is about 150 units wide).
       for (let k = 0; k < 9; k++) expect(Math.abs(rebuilt.verts[i * 9 + k] - out.verts[i * 9 + k])).toBeLessThan(1);
     }
   }
@@ -463,4 +463,17 @@ test("many shortcuts stay within the game's 255 checkpoints and route points", (
     expect(reparsed[name].map((g: any) => g.points.length)).toEqual(track.kmp[name].map((g: any) => g.points.length));
     expect(reparsed[name].map((g: any) => [g.prev, g.next])).toEqual(track.kmp[name].map((g: any) => [g.prev, g.next]));
   }
+});
+
+test("reversing the layout keeps boost panels, item boxes and shortcuts where they were on the road", () => {
+  const points = preset("Oval");
+  const params: any = { ...DEFAULT_PARAMS, boostPositions: [0.2, 0.6], itemBoxPositions: [{ t: 0.3, offset: 0.5 }, { t: 0.7, offset: -0.4 }], shortcuts: [{ from: 0.3, to: 0.45, via: [{ x: 20000, z: 5000 }] }] };
+  const before = generateTrack(points, params), after = generateTrack(reverseLayout(points), { ...params, ...reversePlacements(params) });
+  const nearest = (list: any[], q: any) => Math.min(...list.map((p: any) => Math.hypot(p.pos[0] - q.pos[0], p.pos[2] - q.pos[2])));
+  for (const panel of before.boosts) expect(nearest(after.boosts, panel)).toBeLessThan(50);
+  for (const box of before.itemBoxes) expect(nearest(after.itemBoxes, box)).toBeLessThan(50);
+  expect(after.shortcuts.length).toBe(1);
+  expect(after.shortcuts[0].length).toBeCloseTo(before.shortcuts[0].length, 0);
+  // Driven the other way: it leaves where it used to rejoin.
+  expect(after.shortcuts[0].from).toBeCloseTo(1 - before.shortcuts[0].to, 2);
 });

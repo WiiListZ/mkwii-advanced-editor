@@ -53,7 +53,7 @@ export function DiscordActivityProvider({ children }: { children: React.ReactNod
   const dialog = [...stack].reverse().find((entry) => !entry.closing && DIALOG_ACTIVITY[entry.kind]);
   const tool = ed.tool?.type;
   const detail = latestNote() || (dialog && DIALOG_ACTIVITY[dialog.kind])
-    || (ed.ghostView ? "Watching a ghost replay" : home ? "" : ed.intro ? "Watching the intro"
+    || (ed.ghostView ? (ed.ghostView.preview ? "Driving through a track" : "Watching a ghost replay") : home ? "" : ed.intro ? "Watching the intro"
       : tool === "paint" ? "Painting collision" : ed.map2D ? "Editing in the 2D map" : TAB_ACTIVITY[ed.tab] || "Editing a track");
   current.current = { mode: home ? "home" : "editing", file: home ? "" : trackLabel(ed.doc.fileName || "New track"), detail };
   const report = React.useRef<() => void>(() => {});

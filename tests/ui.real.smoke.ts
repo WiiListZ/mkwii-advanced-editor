@@ -109,9 +109,15 @@ for (const t of tracks) {
         const rows = [...(panel?.children || [])] as HTMLElement[];
         return { count: rows.length, labels: rows.map((row) => row.textContent || ""), tops: rows.map((row) => row.getBoundingClientRect().top) };
       });
-      if (settingsRows.count !== 8 || !settingsRows.labels[1].includes("Player item type") || !settingsRows.labels[1].includes("1=Banana")
+      // The documented values are the choices of a menu: Banana is one of them.
+      await page.click('[data-object-settings] [aria-label="Setting 2"]');
+      await page.waitForSelector('[role="option"]');
+      const playerItems = await page.$$eval('[role="option"]', (options) => options.map((o) => o.textContent || ""));
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[role="option"]', { hidden: true });
+      if (settingsRows.count !== 8 || !settingsRows.labels[1].includes("Player item type") || !playerItems.some((o) => o.includes("Banana") && o.includes("(1)"))
         || !settingsRows.labels[1].includes("Limits:") || settingsRows.tops.some((top, i) => i > 0 && top <= settingsRows.tops[i - 1]))
-        throw new Error("Object setting documentation or vertical layout failed: " + JSON.stringify(settingsRows));
+        throw new Error("Object setting documentation or vertical layout failed: " + JSON.stringify({ ...settingsRows, playerItems }));
       await page.evaluate(() => {
         const a = (window as any).app;
         // A chosen JSON replaces the default documentation: here the default plus one note by ID.
@@ -126,7 +132,7 @@ for (const t of tracks) {
         const guide = dialog.querySelector("[data-object-setting-guide]")!;
         return { rows: guide.children.length - 1, text: guide.textContent || "", note: dialog.textContent?.includes("Object picker note check"), add: dialog.textContent?.includes("Add to track"), change: dialog.textContent?.includes("Change selected object") };
       });
-      if (pickerGuide.rows !== 8 || !pickerGuide.text.includes("1=Banana") || !pickerGuide.text.includes("Limits:") || !pickerGuide.note || !pickerGuide.add || !pickerGuide.change)
+      if (pickerGuide.rows !== 8 || !pickerGuide.text.includes("1 = Banana") || !pickerGuide.text.includes("Limits:") || !pickerGuide.note || !pickerGuide.add || !pickerGuide.change)
         throw new Error("Object selector documentation failed: " + JSON.stringify(pickerGuide));
       await page.screenshot({ path: `${outDir}/real-object-selector.png` });
       await page.keyboard.press("Escape");

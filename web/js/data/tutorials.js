@@ -35,7 +35,7 @@ export const TUTORIALS = [
       'Check the arrows in the 3D view: they must point in the driving direction. Tools › Checkpoints › Reverse direction or Swap left/right fix them.',
       'Close the lap: the last group must link to the first one (Tools › Checkpoints › Link groups in sequence).',
     ],
-    tips: ['The Check tab reports twisted or overlapping checkpoints, missing lap checkpoints and broken links.'],
+    tips: ['The Check tab reports twisted or overlapping checkpoints, missing lap checkpoints and broken links.', 'A selected checkpoint shows its lap progress in the Inspector: how far into the lap the game counts it.'],
   },
   {
     id: 'enemy',
@@ -47,7 +47,7 @@ export const TUTORIALS = [
       'For a fork, create a new group for each branch and set the "next" groups of the group before the fork; both branches lead to the group where the paths join.',
       'Close the lap with Tools › Enemy routes › Link groups in sequence (loop).',
     ],
-    tips: ['The width of each point is how far CPUs may drift from the line.'],
+    tips: ['The width of each point is how far CPUs may drift from the line: a selected point shows that circle.', 'CPUs start from the first enemy point: select the right one and press Make first in the Inspector.', 'View › Drive preview drives a kart at its real size along the enemy route, to see the track as the player will.'],
   },
   {
     id: 'item',
@@ -58,6 +58,7 @@ export const TUTORIALS = [
       'Move points that are too close to walls or too low: homing items follow this line and crash otherwise.',
       'Close the lap with Tools › Item routes › Link groups in sequence (loop).',
     ],
+    tips: ['At a fork, the Bullet Bill takes the first way out: select the first point of the route it should take and press Bullet Bill way.'],
   },
   {
     id: 'respawns',
@@ -104,6 +105,7 @@ export const TUTORIALS = [
       'Add a Cannon destination (Cannons › +) where the player should land, and give it the same ID (variant 0 → ID 0, and so on).',
       'Choose the Shot type: straight, curved or curved slow.',
     ],
+    tips: ['Show its trigger, in the Inspector of a cannon destination, shows the Cannon Activator collision that shoots karts to it.'],
   },
   {
     id: 'paint',
@@ -141,8 +143,10 @@ export const TUTORIALS = [
       'Move, rotate or scale it with W / E / R. Ctrl+C / Ctrl+V copies it, Delete removes it.',
       'Track model › + › Part from game models copies parts from the other tracks of your game folder (choose the tracks folder in Settings).',
       'Track model › + › Import 3D model…, or drop OBJ, FBX, glTF, DAE… files on the window, to add your own models with their textures.',
+      'After an import the editor tells how big the model is and offers a scale (×10, ×100…): a kart is about 150 units wide, a track 20,000 to 50,000 units long.',
+      'A click selects a whole imported model, Alt + click one piece of it. The Inspector shows its size and scales it by any number.',
     ],
-    tips: ['Changing the model does not change the collision: paint or draw collision for new parts.'],
+    tips: ['Moving a model does not move its collision: the message after the move offers to move it too, and Scale in the Inspector scales both. New parts need Generate collision…'],
   },
   {
     id: 'textures',
@@ -160,10 +164,10 @@ export const TUTORIALS = [
     title: 'Creating a track from scratch',
     summary: 'The generator builds a complete, drivable track from a drawn layout.',
     steps: [
-      'File › Create new track (Ctrl+N). Step 1 · Shape: pick a ready shape, or Draw by hand and trace the whole track in one stroke (where you start is the finish line).',
-      'Edit points: drag a point to move it, click the road where the yellow + appears to add one, right-click or Delete removes one. Height and Width × of the selected point make hills, bridges and wider parts; the height profile under the drawing shows the result.',
+      'File › Create new track (Ctrl+N). Step 1 · Shape: pick a complete track or a ready shape, or choose Draw above the map and trace the whole track in one stroke (where you start is the finish line).',
+      'Points: drag a point to move it, click the road where the yellow + appears to add one, right-click or Delete removes one. The Selected point panel under the map sets its Height and Road width here ×, for hills, bridges and wider parts; the height profile under it shows the result.',
       'Watch the Check box: red marks where the road runs into itself (move the points apart or raise one side into a bridge), orange marks turns that are too tight and slopes that are too steep. Ctrl+Z undoes a change to the layout.',
-      'Step 2 · Road: road and off-road width, walls and boost panels. Step 3 · Race: laps, item box rows, key checkpoints and respawns. Every value is explained under its box.',
+      'Step 2 · Road: road and off-road width, walls and boost panels. Step 3 · Textures: the look of the road, grass and walls. Step 4 · Race: laps, shortcuts, item box rows, key checkpoints and respawns. Next and Back, at the bottom, go through the steps. Every value is explained under its box.',
       'Generate track: the road, walls, collision, checkpoints, CPU and item routes, respawns and item boxes are built, and the track opens in the editor.',
       'Export the model as OBJ (File › Export) and build course_model.brres with BrawlCrate, or import 3D models directly. Then Tools › Cups and tracks › Replace puts the saved track in a cup of the game.',
     ],

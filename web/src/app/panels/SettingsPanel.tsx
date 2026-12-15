@@ -108,6 +108,7 @@ export function SettingsPanel() {
       <SettingRow name="textureBrushSize">{number("textureBrushSize", 1, 128)}</SettingRow>
       <SettingRow name="showDescriptions">{toggle("showDescriptions")}</SettingRow>
       <SettingRow name="confirmModelDrop">{toggle("confirmModelDrop")}</SettingRow>
+      <SettingRow name="askModelScale">{toggle("askModelScale")}</SettingRow>
       <SettingRow name="offerCopyUpdates">{toggle("offerCopyUpdates")}</SettingRow>
       <SettingRow name="autoCheckpointWidth">{toggle("autoCheckpointWidth")}</SettingRow>
       <SettingRow name="checkpointWidth">{number("checkpointWidth", 200, 20000)}</SettingRow>

@@ -20,6 +20,22 @@ function remapValue(v, removed, none) {
   return v - [...removed].filter((r) => r < v).length;
 }
 
+// Force-recalculation areas (type 4) name an enemy point by its place in the whole ENPT section.
+// Call before a change that reorders or removes enemy points; the returned function, called after
+// it, points each area at the same point again (or at the next one that is left, when it went).
+function keepEnemyPointLinks(k) {
+  const before = k.ENPT.flatMap((g) => g.points.map((p) => p.uid));
+  return () => {
+    const after = new Map(k.ENPT.flatMap((g) => g.points.map((p) => p.uid)).map((uid, j) => [uid, j]));
+    for (const a of k.AREA) {
+      if (a.type !== 4 || a.enemyPoint >= before.length) continue;
+      let j = a.enemyPoint;
+      while (j < before.length && !after.has(before[j])) j++;
+      a.enemyPoint = j < before.length ? after.get(before[j]) : Math.max(0, after.size - 1);
+    }
+  };
+}
+
 // Centre of copied entries (used to paste them around a target point).
 export function copiesCenter(entries) {
   let x = 0, y = 0, z = 0, n = 0;
@@ -239,7 +255,7 @@ export class Ops {
     if (!infos.length) return 0;
     doc.change('Delete', () => {
       alongside?.();
-      const k = this.k;
+      const k = this.k, relinkAreas = keepEnemyPointLinks(k);
       const removePoints = new Set(), removeGroups = { ENPT: new Set(), ITPT: new Set(), CKPT: new Set() };
       const removeFlat = Object.fromEntries(FLAT.map((f) => [f, new Set()]));
       const removeRoutes = new Set();
@@ -264,6 +280,7 @@ export class Ops {
       for (const kind of GROUPED) this.removeGroups(kind, removeGroups[kind]);
       this.removeRoutes(removeRoutes);
       for (const kind of FLAT) this.removeFlat(kind, removeFlat[kind]);
+      relinkAreas();
       doc.selection.clear();
       doc.invalidate();
     });
@@ -555,6 +572,149 @@ export class Ops {
         info.item.pos = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
       });
     }, { structural: false });
+    return true;
+  }
+
+  // ---- Path tools (as in Lorenzi's KMP Editor) -------------------------------------
+  // The selected point becomes the first of the whole section: the CPU drivers start at the first
+  // enemy point, the first start is the one the game uses. A loop made of one group is turned round
+  // so the point leads it; otherwise its group is split there and the part from the point on is
+  // moved to the front. Every index that points into the section follows.
+  makeFirstPoint() {
+    const doc = this.doc, p = doc.primary;
+    if (!p) return 'Select a point first.';
+    const k = this.k;
+    if (FLAT.includes(p.kind)) {
+      if (p.kind !== 'KTPT') return 'Only points of routes and starts have a first one.';
+      if (p.index === 0) return 'It is the first already.';
+      doc.change('Make first start', () => { const [it] = k.KTPT.splice(p.index, 1); k.KTPT.unshift(it); });
+      return null;
+    }
+    if (!GROUPED.includes(p.kind)) return 'Only points of routes and starts have a first one.';
+    const kind = p.kind, groups = k[kind], gi = p.groupIndex, i = p.index;
+    if (gi === 0 && i === 0) return 'It is the first already.';
+    const relinkAreas = keepEnemyPointLinks(k);
+    doc.change('Make first point', () => {
+      let g = groups[gi], lead = gi;
+      if (i > 0) {
+        const selfLoop = g.next.length === 1 && g.next[0] === gi && g.prev.length === 1 && g.prev[0] === gi;
+        if (selfLoop) g.points = [...g.points.slice(i), ...g.points.slice(0, i)];
+        else {
+          // Split: [0, i) stays, [i, end) becomes a new group that keeps the old way out.
+          const tail = { ...make.group(g.points.slice(i)), prev: [gi], next: [...g.next] };
+          for (const key of ['setting1', 'setting2']) if (key in g) tail[key] = g[key];
+          g.points = g.points.slice(0, i);
+          const ni = groups.length;
+          for (const n of tail.next) groups[n].prev = groups[n].prev.map((v) => (v === gi ? ni : v));
+          g.next = [ni];
+          groups.push(tail);
+          lead = ni;
+        }
+      }
+      if (lead !== 0) {
+        // Group `lead` moves to index 0; the others keep their order.
+        const order = [lead, ...groups.map((_, j) => j).filter((j) => j !== lead)];
+        const to = new Map(order.map((from, j) => [from, j]));
+        const moved = order.map((j) => groups[j]);
+        for (const grp of moved) { grp.prev = grp.prev.map((v) => to.get(v)); grp.next = grp.next.map((v) => to.get(v)); }
+        k[kind] = moved;
+      }
+      relinkAreas();
+      doc.invalidate();
+    });
+    return null;
+  }
+
+  // Bullet Bill follows the first way out of a fork: the item route whose first point is selected
+  // becomes that first way from every group that leads to it.
+  makeDefaultBillRoute() {
+    const doc = this.doc;
+    const infos = doc.selectedInfos().filter((info) => info.kind === 'ITPT');
+    if (!infos.length) return 'Select the first point of an item route after a fork.';
+    const targets = new Set(infos.filter((info) => info.index === 0).map((info) => info.groupIndex));
+    if (!targets.size) return 'Select the first point of an item route after a fork: a point in the middle of a route has no fork before it.';
+    let changed = 0;
+    doc.change('Default Bullet Bill route', () => {
+      for (const g of this.k.ITPT) {
+        const first = g.next.find((n) => targets.has(n));
+        if (first === undefined || g.next[0] === first || g.next.length < 2) continue;
+        g.next = [first, ...g.next.filter((n) => n !== first)];
+        changed++;
+      }
+    });
+    return changed ? null : 'It is already the first way at every fork that leads to it.';
+  }
+
+  // Removes the links between the groups of the selected points (or every link of the one group
+  // when all of them are in one group).
+  unlinkSelection() {
+    const doc = this.doc;
+    const infos = doc.selectedInfos();
+    const byKind = new Map();
+    for (const info of infos) {
+      const kind = info.kind === 'GROUP' ? info.section : info.kind;
+      if (!GROUPED.includes(kind)) continue;
+      const gi = info.kind === 'GROUP' ? info.index : info.groupIndex;
+      if (!byKind.has(kind)) byKind.set(kind, new Set());
+      byKind.get(kind).add(gi);
+    }
+    if (!byKind.size) return 'Select points of enemy routes, item routes or checkpoints.';
+    let removed = 0;
+    doc.change('Unlink', () => {
+      for (const [kind, set] of byKind) {
+        const groups = this.k[kind];
+        const all = set.size === 1;
+        const cut = (from, to) => all ? (set.has(from) || set.has(to)) : (set.has(from) && set.has(to));
+        groups.forEach((g, gi) => {
+          const next = g.next.filter((n) => !cut(gi, n)), prev = g.prev.filter((n) => !cut(n, gi));
+          removed += g.next.length - next.length;
+          g.next = next; g.prev = prev;
+        });
+      }
+    });
+    return removed ? null : 'There was no link between them.';
+  }
+
+  // Adds `count` copies between the two selected elements, evenly spaced (objects, starts,
+  // respawns, areas, cannons, end points, or two neighbouring points of a route).
+  fillBetween(count = 3) {
+    const doc = this.doc;
+    const infos = doc.selectedInfos().filter((info) => info.item?.pos);
+    if (infos.length !== 2 || infos[0].kind !== infos[1].kind) return 'Select exactly two elements of the same kind.';
+    let [a, b] = infos;
+    const kind = a.kind;
+    const grouped = GROUPED.includes(kind) || kind === 'POTI';
+    if (grouped) {
+      if (a.list !== b.list || Math.abs(a.index - b.index) !== 1) return 'Select two neighbouring points of the same route.';
+      if (b.index < a.index) [a, b] = [b, a];
+    } else if (!FLAT.includes(kind) || kind === 'CAME') return 'This kind of element cannot be filled in.';
+    const lerp = (x, y, t) => x.map((v, j) => v + (y[j] - v) * t);
+    const keys = [];
+    doc.change('Fill in between', () => {
+      const made = [];
+      for (let n = 1; n <= count; n++) {
+        const t = n / (count + 1), copy = doc.cloneEntity(a.item);
+        copy.pos = lerp(a.item.pos, b.item.pos, t);
+        if (a.item.rot && b.item.rot) copy.rot = lerp(a.item.rot, b.item.rot, t);
+        if (a.item.scale && b.item.scale) copy.scale = lerp(a.item.scale, b.item.scale, t);
+        if ('width' in a.item && 'width' in b.item) copy.width = a.item.width + (b.item.width - a.item.width) * t;
+        made.push(copy);
+      }
+      if (grouped) a.list.splice(a.index + 1, 0, ...made);
+      else this.k[kind].push(...made);
+      keys.push(...made.map((m) => String(m.uid)));
+      doc.invalidate();
+      doc.selection = new Set(keys);
+    });
+    doc.emit('selection');
+    return null;
+  }
+
+  // Selects every area or camera of the same type as the selected one.
+  selectSameType() {
+    const doc = this.doc, p = doc.primary;
+    if (!p || !['AREA', 'CAME'].includes(p.kind)) return false;
+    doc.select(this.k[p.kind].filter((it) => it.type === p.item.type).map((it) => String(it.uid)));
     return true;
   }
 

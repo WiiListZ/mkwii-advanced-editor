@@ -1,12 +1,12 @@
 {
   "name": "mkwii-advanced-editor",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "license": "MIT",
   "packageManager": "bun@1.4.3",
   "engines": {
     "bun": ">=1.4.3"
   },
-  "description": "MKWii Advanced Editor - editor desktop di piste per Mario Kart Wii (SZS / KMP / KCL)",
+  "description": "MKWii Advanced Editor - desktop track editor for Mario Kart Wii (SZS / KMP / KCL)",
   "type": "module",
   "scripts": {
     "start": "bun run scripts/build-frontend.ts && bun run src/main.ts",

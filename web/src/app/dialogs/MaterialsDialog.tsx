@@ -7,7 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { BLEND_FACTORS, CULL_MODES, materialsSharingShader, setBRRESMaterial, setBRRESTevStages } from "../../../js/formats/material-edit.js";
+import { ALPHA_OPS, ANISOTROPY, ATTENUATION, BLEND_FACTORS, COMPARE, CULL_MODES, DIFFUSE_FUNCTIONS, MAG_FILTERS, MIN_FILTERS, materialSettingsPatch, materialsSharingShader, setBRRESMaterial, setBRRESTevStages, WRAP_MODES } from "../../../js/formats/material-edit.js";
+import { NumberField } from "../number-field";
 
 // What each TEV stage field means, as the GX documentation names it.
 const COLOR_IN = ["Previous colour", "Previous alpha", "Register 0 colour", "Register 0 alpha", "Register 1 colour", "Register 1 alpha", "Register 2 colour", "Register 2 alpha", "Texture colour", "Texture alpha", "Raster (light) colour", "Raster (light) alpha", "One", "Half", "Konst", "Zero"].map((t, i) => [i, t]);
@@ -62,6 +63,9 @@ export function MaterialsDialog({ close }: { close: (value: any) => void }) {
   const shown = entries.filter((e: any) => e.material.name.toLowerCase().includes(filter.toLowerCase()));
   const current = entries.find((e: any) => e.material.name === name) || shown[0] || null;
   const material = current?.material, gx = material?.gx;
+  const ref0 = Math.round((gx?.alphaTest?.ref0 ?? 0) * 255), ref1 = Math.round((gx?.alphaTest?.ref1 ?? 0) * 255);
+  // An alpha test that can throw pixels away (anything but "always" passes).
+  const cutting = !!gx && !(gx.alphaTest.op === 0 ? (gx.alphaTest.comp0 === 7 && gx.alphaTest.comp1 === 7) : (gx.alphaTest.comp0 === 7 || gx.alphaTest.comp1 === 7));
   const apply = (label: string, patch: any) => {
     try { editor.doc.changeArchiveFile(`${label}: ${material.name}`, path, setBRRESMaterial(node.data, current.model, material.name, patch)); }
     catch (e: any) { toast.error("Could not change the material", { description: e.message }); }
@@ -103,15 +107,36 @@ export function MaterialsDialog({ close }: { close: (value: any) => void }) {
           <Row label="Blending"><input type="checkbox" aria-label="Blending" checked={!!gx.blend?.enabled} onChange={(e) => apply("Blending", { blend: { enabled: e.target.checked } })} /></Row>
           {gx.blend?.enabled && select(gx.blend.src, BLEND_FACTORS, "Source", (src) => apply("Blend source", { blend: { src } }))}
           {gx.blend?.enabled && select(gx.blend.dst, BLEND_FACTORS, "Target", (dst) => apply("Blend target", { blend: { dst } }))}
-          <Row label={`Cut-out below ${gx.alphaTest?.ref0 ?? 0}`}><input type="range" aria-label="Alpha cut-out" min={0} max={255} defaultValue={gx.alphaTest?.ref0 ?? 0} key={`${material.name}/${gx.alphaTest?.ref0}`}
-            onPointerUp={(e) => apply("Alpha cut-out", { alpha: { ref: Number(e.currentTarget.value), comp: 6 } })} className="min-w-0 flex-1" /></Row>
+          <Row label={`Cut-out below ${ref0}`}><input type="range" aria-label="Alpha cut-out" min={0} max={255} defaultValue={ref0} key={`${material.name}/${ref0}`}
+            onPointerUp={(e) => { const ref = Number(e.currentTarget.value); apply("Alpha cut-out", { alpha: { ref, comp: 6 }, ...(ref > 0 ? { earlyZ: false } : {}) }); }} className="min-w-0 flex-1" /></Row>
+          <details className="text-xs" data-alpha-compare>
+            <summary className="cursor-pointer text-muted-foreground">Alpha comparison in full</summary>
+            <div className="mt-1.5 flex flex-col gap-1.5">
+              <p className="m-0 text-[11px] text-muted-foreground">A pixel is drawn when (alpha {COMPARE[gx.alphaTest.comp0]?.[1].toString().toLowerCase()} {ref0}) {ALPHA_OPS[gx.alphaTest.op]?.[1].toString().toLowerCase()} (alpha {COMPARE[gx.alphaTest.comp1]?.[1].toString().toLowerCase()} {ref1}).</p>
+              {select(gx.alphaTest.comp0, COMPARE, "First test", (comp) => apply("Alpha test", { alpha: { comp } }))}
+              <Row label="First value"><NumberField commit integer aria-label="First alpha value" value={ref0} min={0} max={255} onValue={(ref: number) => apply("Alpha test", { alpha: { ref } })} className="h-7 w-20 px-1.5 text-xs" /></Row>
+              {select(gx.alphaTest.op, ALPHA_OPS, "Joined with", (op) => apply("Alpha test", { alpha: { op } }))}
+              {select(gx.alphaTest.comp1, COMPARE, "Second test", (comp1) => apply("Alpha test", { alpha: { comp1 } }))}
+              <Row label="Second value"><NumberField commit integer aria-label="Second alpha value" value={ref1} min={0} max={255} onValue={(ref1v: number) => apply("Alpha test", { alpha: { ref1: ref1v } })} className="h-7 w-20 px-1.5 text-xs" /></Row>
+            </div>
+          </details>
+          {gx.dstAlpha && <>
+            <Row label="Fixed alpha in the picture"><input type="checkbox" aria-label="Destination alpha" checked={gx.dstAlpha.enabled} onChange={(e) => apply("Destination alpha", { dstAlpha: { enabled: e.target.checked } })} /></Row>
+            {gx.dstAlpha.enabled && <Row label="Alpha written"><NumberField commit integer aria-label="Destination alpha value" value={gx.dstAlpha.value} min={0} max={255} onValue={(value: number) => apply("Destination alpha", { dstAlpha: { value } })} className="h-7 w-20 px-1.5 text-xs" /></Row>}
+          </>}
           <p className="text-[11px] text-muted-foreground">Translucent materials normally also sit in the model's separate drawing list, which this does not move. Check them in Dolphin: overlapping ones can draw in the wrong order.</p>
         </section>
         <section className="flex flex-col gap-1.5">
           <div className="text-xs font-semibold">Depth</div>
           <Row label="Hidden behind others"><input type="checkbox" aria-label="Depth test" checked={!!gx.zmode?.test} onChange={(e) => apply("Depth test", { depthTest: e.target.checked })} /></Row>
           <Row label="Hides what is behind"><input type="checkbox" aria-label="Depth write" checked={!!gx.zmode?.write} onChange={(e) => apply("Depth write", { depthWrite: e.target.checked })} /></Row>
+          {gx.zmode?.test && select(gx.zmode.func, COMPARE, "Drawn when nearer by", (depthFunc) => apply("Depth comparison", { depthFunc }))}
+          <Row label="Compare before texturing"><input type="checkbox" aria-label="Compare depth before texturing" checked={!!material.earlyZ} onChange={(e) => apply("Depth before texturing", { earlyZ: e.target.checked })} /></Row>
+          {material.earlyZ && cutting && <p className="m-0 text-[11px] text-destructive">With an alpha test, depth must be compared after texturing: otherwise the cut-out parts still hide what is behind them.</p>}
         </section>
+        <TextureSettings material={material} select={select} apply={apply} />
+        <LightChannels gx={gx} select={select} apply={apply} />
+        <CopyFrom entries={entries} material={material} apply={apply} />
         <TevStages key={material.name} gx={gx} shared={materialsSharingShader(node.data, current.model, material.name)} select={select}
           onChange={(stages: any[]) => { try { editor.doc.changeArchiveFile(`TEV stages: ${material.name}`, path, setBRRESTevStages(node.data, current.model, material.name, stages)); } catch (e: any) { toast.error("Could not change the TEV stages", { description: e.message }); } }} />
         <section className="flex flex-col gap-1.5">
@@ -176,5 +201,96 @@ function TevStages({ gx, shared, select, onChange }: { gx: any; shared: string[]
       <Button size="sm" variant="ghost" disabled={stages.length <= 1} onClick={() => onChange(structuredClone(stages).slice(0, -1))}>Remove last stage</Button>
     </div>
     <p className="text-[11px] text-muted-foreground">A new stage passes the previous result on unchanged. Check unusual combinations in Dolphin.</p>
+  </section>;
+}
+
+// Each texture's sampler (how it repeats and is filtered) and its scale, rotation and translation.
+function TextureSettings({ material, select, apply }: { material: any; select: any; apply: (label: string, patch: any) => void }) {
+  if (!material.layers.length) return null;
+  const vec = (label: string, value: number[], onCommit: (v: number[]) => void, step = 0.1) => <Row label={label}><div className="flex min-w-0 flex-1 gap-1">
+    {value.map((v, i) => <NumberField key={i} commit step={step} aria-label={`${label} ${"XY"[i]}`} value={Number(v.toFixed(4))} onValue={(n: number) => { const next = [...value]; next[i] = n; onCommit(next); }} className="h-7 min-w-0 flex-1 px-1.5 text-xs" />)}
+  </div></Row>;
+  return <section className="flex flex-col gap-1.5" data-texture-settings>
+    <div className="text-xs font-semibold">Textures</div>
+    {material.layers.map((layer: any, i: number) => {
+      const set = (label: string, patch: any) => apply(label, { layer: [{ index: i, ...patch }] });
+      const srt = material.srt[i];
+      const setSrt = (patch: any) => apply("Texture SRT", { srt: [{ index: i, ...patch }] });
+      return <details key={i} className="rounded-md border px-2 py-1" open={material.layers.length === 1}>
+        <summary className="cursor-pointer text-xs font-medium">{i}: {layer.texture || "(no name)"}</summary>
+        <div className="mt-1.5 flex flex-col gap-1.5 pb-1">
+          {select(layer.wrapS, WRAP_MODES, "Across (U)", (wrapS: number) => set("Texture wrap", { wrapS }))}
+          {select(layer.wrapT, WRAP_MODES, "Down (V)", (wrapT: number) => set("Texture wrap", { wrapT }))}
+          {select(layer.minFilter, MIN_FILTERS, "When smaller", (minFilter: number) => set("Texture filter", { minFilter }))}
+          {select(layer.magFilter, MAG_FILTERS, "When larger", (magFilter: number) => set("Texture filter", { magFilter }))}
+          <Row label="LOD bias"><NumberField commit step={0.5} aria-label="LOD bias" value={layer.lodBias} min={-4} max={3.99} onValue={(lodBias: number) => set("LOD bias", { lodBias })} className="h-7 w-20 px-1.5 text-xs" /></Row>
+          {select(layer.anisotropy, ANISOTROPY, "Anisotropy", (anisotropy: number) => set("Anisotropy", { anisotropy }))}
+          <Row label="Clamp LOD bias"><input type="checkbox" aria-label="Clamp LOD bias" checked={layer.biasClamp} onChange={(e) => set("Clamp LOD bias", { biasClamp: e.target.checked })} /></Row>
+          <Row label="Edge LOD"><input type="checkbox" aria-label="Edge LOD" checked={layer.edgeLod} onChange={(e) => set("Edge LOD", { edgeLod: e.target.checked })} /></Row>
+          {srt?.enabled ? <>
+            {vec("Scale", srt.scale, (scale) => setSrt({ scale }))}
+            <Row label="Rotation (°)"><NumberField commit aria-label="Texture rotation" value={Number(srt.rot.toFixed(3))} onValue={(rot: number) => setSrt({ rot })} className="h-7 w-24 px-1.5 text-xs" /></Row>
+            {vec("Translation", srt.trans, (trans) => setSrt({ trans }), 0.05)}
+          </> : <p className="m-0 text-[11px] text-muted-foreground">This texture has no scale, rotation and translation of its own.</p>}
+        </div>
+      </details>;
+    })}
+    <p className="m-0 text-[11px] text-muted-foreground">An animation of the texture (SRT0) replaces the scale, rotation and translation while it plays.</p>
+  </section>;
+}
+
+// How the game's lights colour the material (GX light channels).
+function LightChannels({ gx, select, apply }: { gx: any; select: any; apply: (label: string, patch: any) => void }) {
+  if (!gx.chans.length) return null;
+  const SOURCE = [[0, "Material colour"], [1, "Vertex colours"]];
+  return <section className="flex flex-col gap-1.5" data-light-channels>
+    <div className="text-xs font-semibold">Lighting</div>
+    {gx.chans.map((chan: any, i: number) => {
+      const set = (part: "color" | "alpha", patch: any) => apply("Lighting", { channel: [{ index: i, [part]: patch }] });
+      return <details key={i} className="rounded-md border px-2 py-1" open={i === 0}>
+        <summary className="cursor-pointer text-xs font-medium">Channel {i}</summary>
+        <div className="mt-1.5 flex flex-col gap-1.5 pb-1">
+          {(["color", "alpha"] as const).map((part) => { const c = chan[part]; return <React.Fragment key={part}>
+            <div className="text-[11px] font-medium text-muted-foreground">{part === "color" ? "Colour" : "Alpha"}</div>
+            <Row label="Lit by the lights"><input type="checkbox" aria-label={`Channel ${i} ${part} lighting`} checked={c.enabled} onChange={(e) => set(part, { enabled: e.target.checked })} /></Row>
+            {select(c.matSrc, SOURCE, "Base from", (matSrc: number) => set(part, { matSrc }))}
+            {c.enabled && <>
+              {select(c.ambSrc, SOURCE, "Ambient from", (ambSrc: number) => set(part, { ambSrc }))}
+              {select(c.diffuse, DIFFUSE_FUNCTIONS, "Diffuse", (diffuse: number) => set(part, { diffuse }))}
+              {select(c.attn, ATTENUATION, "Attenuation", (attn: number) => set(part, { attn }))}
+              <Row label="Lights used"><div className="flex gap-1">{Array.from({ length: 8 }, (_, l) => <label key={l} className="flex items-center gap-0.5 text-[11px]">
+                <input type="checkbox" aria-label={`Channel ${i} ${part} light ${l}`} checked={!!(c.lights & (1 << l))} onChange={(e) => set(part, { lights: e.target.checked ? c.lights | (1 << l) : c.lights & ~(1 << l) })} />{l}</label>)}</div></Row>
+            </>}
+          </React.Fragment>; })}
+          <Colour label="Ambient colour" value={chan.ambColor} onCommit={(hex) => apply("Ambient colour", { channel: [{ index: i, ambient: fromHex(hex, Math.round(chan.ambColor[3] * 255)) }] })} />
+        </div>
+      </details>;
+    })}
+    <p className="m-0 text-[11px] text-muted-foreground">The lights themselves come from the track's posteffect.blight.</p>
+  </section>;
+}
+
+// Takes the drawing settings of another material of the same file (as RiiStudio's material presets):
+// faces, transparency, alpha and depth tests, colours, lighting and the samplers of the textures both
+// have. Textures and TEV stages stay as they are.
+function CopyFrom({ entries, material, apply }: { entries: any[]; material: any; apply: (label: string, patch: any) => void }) {
+  const [from, setFrom] = React.useState("");
+  const others = entries.filter((e) => e.material.name !== material.name && e.material.gx);
+  if (!others.length) return null;
+  const copy = () => {
+    const src = others.find((e) => e.material.name === from)?.material;
+    if (!src) return;
+    apply(`Settings from ${src.name}`, materialSettingsPatch(src, material));
+  };
+  return <section className="flex flex-col gap-1.5" data-copy-material>
+    <div className="text-xs font-semibold">Settings of another material</div>
+    <div className="flex items-center gap-2">
+      <SelectBox aria-label="Copy settings from" value={from} onChange={(e) => setFrom(e.target.value)} className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-xs">
+        <option value="">Choose a material…</option>
+        {others.map((e) => <option key={`${e.model}/${e.material.name}`} value={e.material.name}>{e.material.name}</option>)}
+      </SelectBox>
+      <Button size="sm" variant="secondary" disabled={!from} onClick={copy}>Use its settings</Button>
+    </div>
+    <p className="m-0 text-[11px] text-muted-foreground">Faces, transparency, alpha and depth tests, colours, lighting and texture filtering. The textures and TEV stages stay.</p>
   </section>;
 }

@@ -52,9 +52,33 @@ try {
   await search("0x24B9", "gt-overflow", "Block Plaza Expanded Arena");
   if (await page.evaluate(() => document.body.innerText.includes("Text exceeds"))) throw new Error("Overflow warning is still shown");
   await search("Wii System Memory. Either", "gt-system-memory");
-  await search("0x0857", "gt-button-overflow", "This button label is much longer than the original");
+  await search("0x07D1", "gt-button-overflow", "This button label is much longer than the original"); // Back: a menu button with a verified screen
   const buttonCaption = await page.evaluate(() => document.querySelector('canvas[role="img"]')?.getAttribute('aria-label'));
   if (!buttonCaption?.includes("Menu button")) throw new Error("Automatic screen changed while editing a button label");
+  // The ending credits: every message of StaffRoll.bmg shows on the staff roll by itself.
+  await search("Hideki Konno", "gt-staff-roll");
+  const creditsCaption = await page.evaluate(() => document.querySelector('canvas[role="img"]')?.getAttribute("aria-label"));
+  if (!creditsCaption?.includes("Staff roll")) throw new Error(`A staff roll name is not shown on the staff roll: ${creditsCaption}`);
+  // The other screens of the game, chosen by hand for a message without a known screen.
+  const input = await page.$('input[placeholder^="Find text"]');
+  await input!.click({ clickCount: 3 });
+  await input!.type("There is no ghost data for this course");
+  await page.waitForFunction(() => document.body.innerText.includes("No verified game screen for this message ID"), { timeout: 30000 });
+  const screens: [string, string][] = [
+    ["Half-size message window", "gt-half-window"], ["Small message window", "gt-quarter-window"],
+    ["Unlocked: new character", "gt-unlock-driver"], ["Unlocked: new vehicle", "gt-unlock-vehicle"], ["Unlocked: new course", "gt-unlock-course"], ["Unlocked: new Mii outfit", "gt-unlock-mii"],
+    ["Online room comment bubble", "gt-online-comment"], ["Online search message", "gt-online-matching"],
+    ["Mario Kart Channel menu button", "gt-channel-menu"], ["Competition message window", "gt-competition"], ["Records row (licence records)", "gt-record-row"],
+  ];
+  for (const [label, name] of screens) {
+    await page.click('[aria-label="Game screen to show"]');
+    await page.waitForSelector('[role="option"]');
+    await page.evaluate((label) => ([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.textContent?.trim() === label))!.click(), label);
+    await page.waitForFunction((label) => document.querySelector('canvas[role="img"]')?.getAttribute("aria-label")?.startsWith(label) && document.body.innerText.includes("Drawn from the game's own files"), { timeout: 30000 }, label);
+    await wait(500);
+    await page.screenshot({ path: join(out, name + ".png") });
+    console.log(name, label);
+  }
 } finally {
   console.log(errors.length ? "ERRORS:\n" + errors.slice(0, 10).join("\n") : "No page errors");
   await browser.close(); worker.terminate(); rmSync(settings, { recursive: true, force: true });

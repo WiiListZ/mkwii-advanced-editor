@@ -16,6 +16,7 @@ import { dialogs } from "./dialogs-store";
 import { toast } from "sonner";
 import { decodeFile, musicLike } from "./audio-convert";
 import { generateTrackArchive } from "./generated-track";
+import { trackDraft } from "./track-draft";
 
 export type Source = { type: "slot"; id: number } | { type: "file"; path: string; label: string; generated?: boolean };
 // Music chosen for a slot: the music of another track, or an audio file converted when applied.
@@ -128,6 +129,7 @@ export async function createCupTrack(label: string, destination?: string): Promi
     const disk = (await api.readPath(path)).data;
     const actual = isYaz0(disk) ? yaz0Decompress(disk) : disk;
     if (actual.length !== bytes.length || !actual.every((v: number, i: number) => v === bytes[i])) throw new Error("The saved track could not be verified");
+    trackDraft.forget();
     toast.success(`New track for ${label}`, { description: "Assigned to this cup position. Save edits in its 3D window, then Apply the cup changes." });
     await editor.openEditorWindow({ path });
     return path;

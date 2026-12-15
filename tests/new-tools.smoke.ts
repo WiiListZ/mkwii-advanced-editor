@@ -266,6 +266,9 @@ try {
   await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>("[data-track-templates] button")].find((b) => b.textContent?.includes("Mountain rally"))?.click());
   await new Promise((done) => setTimeout(done, 800));
   if (shot) await page.screenshot({ path: `${shot}-templates.png` });
+  // The style is chosen in the textures step.
+  await page.click('[role="tab"][id$="-trigger-textures"]');
+  await page.waitForSelector('[aria-label="Track style"]');
   const look = await page.evaluate(() => document.querySelector('[aria-label="Track style"]')?.textContent || "");
   if (!look.includes("Dirt rally")) throw new Error(`The template did not choose its style: ${look}`);
   console.log("ok  template sets the shape and style");
@@ -295,13 +298,22 @@ try {
   await new Promise((done) => setTimeout(done, 300));
   await page.keyboard.press("Escape");
   await page.waitForFunction((n) => (window as any).app.doc.kcl.count > n, { timeout: 120000 }, before.count);
-  if (await label() !== "Add primitive collision") throw new Error(`The collision step is missing: ${await label()}`);
+  // The model and its collision come in one step, so one Undo takes both away.
+  if (!/^Add (editable )?primitive model$/.test(await label() || "")) throw new Error(`The primitive step is missing: ${await label()}`);
+  const after = await page.evaluate(() => (window as any).app.doc.undoStack.length);
+  if (after !== before.history + 1) throw new Error(`Placing a primitive took ${after - before.history} steps instead of one`);
   console.log("ok  primitive placed in the model, with collision");
 
   // Sculpt: a stroke lifts the model; Apply writes it and the collision.
-  await open("sculpt", "[data-sculpt] canvas");
+  // Opened from the Track tab; the collision follows when asked to, in the same Undo step.
+  const original = await page.evaluate(() => { const d = (window as any).app.doc; return { steps: d.undoStack.length, kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0) }; });
+  await page.click('[data-outliner] [aria-label="Sculpt the track model"]');
+  await page.waitForSelector("[data-sculpt] canvas");
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]')?.getAnimations({ subtree: true }).some((a) => a.playState === "running"));
   await new Promise((done) => setTimeout(done, 500));
   if (shot) await page.screenshot({ path: `${shot}-sculpt.png` });
+  // A brush wide enough to reach the road from the middle of the view.
+  await page.$eval('[aria-label="Brush size"]', (el: any) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "12000"); el.dispatchEvent(new Event("input", { bubbles: true })); });
   const box = (await (await page.$("[data-sculpt] canvas"))!.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
@@ -310,8 +322,23 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Apply")?.disabled === false, { timeout: 60000 });
   await new Promise((done) => setTimeout(done, 300));
   if (shot) await page.screenshot({ path: `${shot}-sculpted.png` });
-  await clickButton("Apply");
+  const answer = async (text: string) => {
+    await clickButton("Apply");
+    await page.waitForSelector('[role="alertdialog"]', { timeout: 60000 });
+    if (shot) await page.screenshot({ path: `${shot}-sculpt-collision.png` });
+    await page.evaluate((t) => [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => b.textContent === t)!.click(), text);
+    await page.waitForFunction(() => !document.querySelector('[role="alertdialog"]'));
+  };
+  await answer("Cancel");
+  if (!await page.$("[data-sculpt] canvas")) throw new Error("Cancel on the collision question left the sculpting");
+  await answer("Move the collision too");
   await closed();
+  const sculpted = await page.evaluate(() => { const d = (window as any).app.doc; return { steps: d.undoStack.length, kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0) }; });
+  if (sculpted.steps !== original.steps + 1 || sculpted.sum === original.sum) throw new Error(`Sculpting with its collision: ${JSON.stringify({ original, sculpted })}`);
+  await page.evaluate(() => (window as any).app.cmd("undo"));
+  const undone = await page.evaluate(() => { const d = (window as any).app.doc; return { kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0) }; });
+  if (undone.kcl !== original.kcl || undone.sum !== original.sum) throw new Error("One Undo does not bring the collision back");
+  await page.evaluate(() => (window as any).app.cmd("redo"));
   const steps = await page.evaluate(() => (window as any).app.doc.undoStack.slice(-2).map((s: any) => s.label));
   if (!steps.includes("Sculpt the track model")) throw new Error(`Sculpting left no step: ${steps}`);
   console.log("ok  stroke applied to the model and collision");
@@ -355,6 +382,11 @@ try {
   await page.evaluate(() => { void (window as any).app.newTrack({ inPlace: true }); });
   await page.waitForSelector('[data-testid="generator-canvas"]');
   await page.waitForFunction(() => !document.querySelector('[role="dialog"]')?.getAnimations({ subtree: true }).some((a) => a.playState === "running"));
+  // The template tried above was cancelled, so its layout comes back: start again from the oval.
+  if (await page.$("[data-draft-restored]")) {
+    await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>("[data-draft-restored] button")].find((b) => b.textContent?.trim() === "Start over")?.click());
+    await page.waitForFunction(() => !document.querySelector("[data-draft-restored]"));
+  }
   await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent?.includes("Race"))?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
   await page.waitForSelector('[aria-label="Scenery"]');
   await chooseOption(page, '[aria-label="Scenery"]', "light");

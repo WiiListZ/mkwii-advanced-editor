@@ -3,6 +3,7 @@
 // audio file; replacements are kept until Save, which writes the game files (optionally with a .bak copy).
 
 import * as React from "react";
+import { NumberField } from "../number-field";
 import { BookOpen, Check, Download, FileAudio, MoveHorizontal, Volume, Volume1, Volume2, VolumeX, LoaderCircle, LocateFixed, Paintbrush, Play, Plus, Repeat, RotateCcw, Save, Search, Square, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -892,7 +893,7 @@ function SoundProperties({ archive, index, onChange }: { archive: any; index: nu
     {row("Pan", "How the sound is placed between the speakers", <SelectBox aria-label="Pan mode" value={sound.panMode} onChange={(e) => set({ panMode: Number(e.target.value) })} className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1 text-xs">
       <option value={0}>Balance</option><option value={1}>Dual</option>
     </SelectBox>)}
-    {row("Wii Remote filter", "Filter of the sound on the Wii Remote speaker (0 to 127)", <input type="number" min={0} max={127} defaultValue={sound.remoteFilter} key={`r${index}:${sound.remoteFilter}`} onBlur={(e) => set({ remoteFilter: Math.max(0, Math.min(127, Math.round(Number(e.currentTarget.value) || 0))) })} className="h-7 w-20 rounded-md border bg-background px-1 text-xs" />)}
+    {row("Wii Remote filter", "Filter of the sound on the Wii Remote speaker (0 to 127)", <NumberField aria-label="Wii Remote filter" min={0} max={127} integer commit value={sound.remoteFilter} key={`r${index}`} onValue={(v) => set({ remoteFilter: v })} className="h-7 w-20 text-xs" />)}
     <p className="m-0 text-[11px] text-muted-foreground">These settings belong to this sound only. Save writes them with the archive.</p>
   </div>;
 }

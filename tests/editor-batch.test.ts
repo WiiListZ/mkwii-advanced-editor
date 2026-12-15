@@ -11,7 +11,7 @@ import { parseBRLYT, findPane } from "../web/js/formats/brlyt.js";
 import { parseBRRES } from "../web/js/formats/brres.js";
 import { duplicateBREFFEmitter, entryList, parseBREFF, rebuildBREFF, removeBREFFEmitter, setBREFFValue } from "../web/js/formats/effects.js";
 import { MAP_LAYOUT, readMapColours, setMapColours } from "../web/js/formats/map-layout.js";
-import { readSculptModel, sculptCollision, sculptPositions, writeSculptModel } from "../web/js/editor/model-sculpt.js";
+import { readSculptModel, sculptPositions, writeSculptModel } from "../web/js/editor/model-sculpt.js";
 import { setBRRESMaterial } from "../web/js/formats/material-edit.js";
 import { findFile, listFiles, parseU8 } from "../web/js/formats/u8.js";
 import { yaz0Decompress } from "../web/js/formats/yaz0.js";
@@ -201,15 +201,6 @@ test("the sculpting brush moves heights near it, fading out, and flattens and sm
   for (let i = 0; i < 30; i++) sculptPositions(hill, [1000, 40, 0], { mode: "flatten", radius: 400, strength: 200 });
   expect(hill[10 * 3 + 1]).toBeCloseTo(40, 0);
   expect(sculptPositions(grid(), [99999, 0, 0], { radius: 100 })).toBe(0);
-});
-
-test("collision follows a stroke only on the surface at the brush's height", () => {
-  // Same place twice: a road at 0 and a bridge far above.
-  const verts = Float32Array.from([0, 0, 0, 100, 5000, 0]);
-  const moved = sculptCollision(verts, [0, 0, 0], { mode: "raise", radius: 500, strength: 50 });
-  expect(moved).toBe(2 - 1);
-  expect(verts[1]).toBeCloseTo(50);
-  expect(verts[4]).toBe(5000);
 });
 
 test.skipIf(!hasGame)("sculpted heights reach the file of a real track, with nothing else changed", async () => {

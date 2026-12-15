@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { PRESETS, sampleSpline, trackSamples, layoutIssues, generateTrack, MIN_TURN_RADIUS } from '../web/js/editor/trackgen.js';
-import { moveStartToFit, nearestLayoutSegment, startLayoutAt } from '../web/js/editor/layout-points.js';
-import { buildShortcuts, shortcutWallGaps, shortcutWalls } from '../web/js/editor/track-branches.js';
+import { moveStartToFit, nearestLayoutSegment, startInShortcut, startLayoutAt } from '../web/js/editor/layout-points.js';
+import { buildShortcuts } from '../web/js/editor/track-branches.js';
 import { DEFAULT_PARAMS, roadFrames } from '../web/js/editor/trackgen.js';
 
 const oval = () => PRESETS.Oval().map((p: any) => ({ ...p, w: 1 }));
@@ -120,7 +120,7 @@ test('a shortcut with a height rises to it with ramps karts can climb, and is re
   const P = { ...DEFAULT_PARAMS, step: sampleStep, heightOffset }, frames = roadFrames(samples, P);
   const built = (height?: number) => buildShortcuts(frames, { ...P, shortcuts: [{ from: .3, to: .45, via: [{ x: 0, z: 0 }], height }] });
   const { shortcuts } = built(1500), branch = shortcuts[0].frames;
-  expect(branch[branch.length >> 1].c[1] - heightOffset).toBeCloseTo(1502, 0);
+  expect(branch[branch.length >> 1].c[1] - heightOffset).toBeCloseTo(1500, 0);
   for (let i = 1; i < branch.length; i++) {
     const a = branch[i - 1].c, b = branch[i].c;
     expect(Math.abs(b[1] - a[1]) / Math.hypot(b[0] - a[0], b[2] - a[2])).toBeLessThan(.4);
@@ -130,23 +130,26 @@ test('a shortcut with a height rises to it with ramps karts can climb, and is re
   expect(refused.problems[0]).toMatch(/too short to reach height/);
 });
 
-test('walls close where a shortcut meets the main road', () => {
-  const { samples, sampleStep, heightOffset } = trackSamples(oval(), DEFAULT_PARAMS);
-  const P = { ...DEFAULT_PARAMS, step: sampleStep, heightOffset }, frames = roadFrames(samples, P);
-  const { shortcuts } = buildShortcuts(frames, { ...P, shortcuts: [{ from: .3, to: .45, via: [{ x: 0, z: 0 }] }] });
-  const gaps = shortcutWallGaps(frames, shortcuts, P), walls = shortcutWalls(frames, shortcuts[0].frames, P);
-  expect(gaps.size).toBeGreaterThan(0);
-  // Each side of the shortcut has a wall that starts within the main road's verges, so it meets
-  // the main road's wall, which is open only across the shortcut's road.
-  for (const side of [0, 1]) {
-    const first = walls.findIndex((w: boolean[]) => w[side]), last = walls.length - 1 - [...walls].reverse().findIndex((w: boolean[]) => w[side]);
-    expect(first).toBeGreaterThan(0);
-    expect(last).toBeLessThan(walls.length - 1);
-    for (let i = first; i <= last; i++) expect(walls[i][side]).toBe(true);
+test('a shortcut anywhere on the lap: the start line moves out of its way, or as far as it can', () => {
+  // Across the start line, and one ending right at it: both would be left out where the start is.
+  for (const shortcut of [{ from: .9, to: .1, via: [] }, { from: .005, to: .2, via: [] }]) {
+    const params = { ...DEFAULT_PARAMS, shortcuts: [shortcut, { from: .4, to: .5, via: [] }] };
+    expect(startInShortcut(oval(), params)).toBe(true);
+    expect(generateTrack(oval(), params).shortcuts).toHaveLength(1);
+    const moved = moveStartToFit(oval(), params, { allowCramped: true })!;
+    expect(moved).not.toBeNull();
+    expect(startInShortcut(moved.points, moved.params)).toBe(false);
+    const track = generateTrack(moved.points, moved.params);
+    expect(track.shortcuts).toHaveLength(2);
+    expect(track.shortcutProblems).toEqual([]);
   }
-  for (const key of gaps) {
-    const [k, side] = key.split(':').map(Number), f = frames[k], edge = side > 0 ? f.LO : f.RO;
-    const nearest = Math.min(...shortcuts[0].frames.map((s: any) => Math.hypot(s.c[0] - edge[0], s.c[2] - edge[2])));
-    expect(nearest).toBeLessThan(shortcuts[0].frames[0].half + P.step);
-  }
+  expect(startInShortcut(oval(), { ...DEFAULT_PARAMS, shortcuts: [{ from: .3, to: .4, via: [] }] })).toBe(false);
+  // Shortcuts over every straight: no place fits the whole grid, the start still leaves them.
+  const crowded = { ...DEFAULT_PARAMS, shortcuts: [{ from: .1, to: .45, via: [] }, { from: .55, to: .9, via: [] }] };
+  const strict = moveStartToFit(oval(), crowded);
+  const relaxed = moveStartToFit(oval(), crowded, { allowCramped: true })!;
+  expect(relaxed).not.toBeNull();
+  expect(startInShortcut(relaxed.points, relaxed.params)).toBe(false);
+  expect(generateTrack(relaxed.points, relaxed.params).shortcuts).toHaveLength(2);
+  if (!strict) expect(relaxed.cramped).toBeGreaterThan(0);
 });

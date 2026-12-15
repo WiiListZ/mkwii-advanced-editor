@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Box, ChevronRight, Cloud, CloudFog, Eye, EyeOff, FolderPlus, Ghost, Lightbulb, Map as MapIcon, Plus, Search, Sparkles } from "lucide-react";
+import { Box, ChevronRight, Cloud, CloudFog, Eye, EyeOff, FolderPlus, Ghost, Lightbulb, Map as MapIcon, Mountain, Plus, Search, Sparkles } from "lucide-react";
 import { LOOKS } from "../../../js/editor/track-looks.js";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import { Hint, KIND_COLOR, KIND_ICON, ColorDot } from "../common";
 import { contextActions } from "../context-actions";
 import { cn } from "@/lib/utils";
 import { primitiveName, primitiveOfPart } from "../../../js/editor/primitive-store.js";
+import { importOfPart } from "../../../js/editor/import-store.js";
 
 const ORDER = ["KTPT", "ENPT", "ITPT", "CKPT", "GOBJ", "POTI", "AREA", "CAME", "JGPT", "CNPT", "MSPT"];
 const GROUPED = ["ENPT", "ITPT", "CKPT", "POTI"];
@@ -34,6 +35,7 @@ export function Outliner() {
   const brres = ed.doc.szs && ed.assets?.brres(ed.doc.szs, "course_model.brres");
   const model = brres ? mainModel(brres, "course") : null;
   const primitives = ed.primitiveStore();
+  const imports = ed.importStore();
   const f = filter.trim().toLowerCase();
   const match = (t: string) => !f || t.toLowerCase().includes(f);
   const toggle = (key: string) => setExpanded((s) => { const n = new Set(s); n.has(key) ? n.delete(key) : n.add(key); return n; });
@@ -148,7 +150,8 @@ export function Outliner() {
                   const draw = model.draws.find((d: any) => d.object === index);
                   const material = draw && model.materials[draw.material]?.name;
                   const primitive = primitiveOfPart(primitives, model.name, obj.name);
-                  const groupName = primitive ? primitiveName(primitive) : /kinoko/i.test(material || "") ? "Mushrooms" : material || obj.name;
+                  const imported = !primitive && importOfPart(imports, model.name, obj.name);
+                  const groupName = primitive ? primitiveName(primitive) : imported ? imported.name : /kinoko/i.test(material || "") ? "Mushrooms" : material || obj.name;
                   const text = `${groupName} · ${obj.name}`;
                   const open = expanded.has(groupKey) || !!f;
                   const pieces = open ? polygonPieces(obj).pieces : [];
@@ -183,6 +186,15 @@ export function Outliner() {
                 </Hint>
                 <Hint title={vp?.layers.SKY !== false ? "Hide sky" : "Show sky"} text="Show or hide the sky in the 3D view.">
                   <Button variant="ghost" size="icon-sm" className="size-6" onClick={() => ed.toggleLayer("SKY")}>{vp?.layers.SKY !== false ? <Eye /> : <EyeOff className="opacity-50" />}</Button>
+                </Hint>
+              </div>
+            )}
+            {ed.doc.szs && match("sculpt ground terrain hills") && (
+              <div className="flex h-8 items-center gap-1.5 border-b border-border/60 px-2 pl-[30px]">
+                <Mountain className="size-3.5 text-muted-foreground" />
+                <span className="flex-1 cursor-pointer truncate text-[12.5px] font-semibold" onClick={() => ed.cmd("sculpt")}>Sculpt (beta)</span>
+                <Hint title="Sculpt the track model" text="Raise, lower, flatten or smooth the ground of the track model with a brush. When you apply it, the editor asks whether to move the collision too.">
+                  <Button variant="ghost" size="sm" className="h-6 px-1.5 text-[10px]" aria-label="Sculpt the track model" onClick={() => ed.cmd("sculpt")}>Edit…</Button>
                 </Hint>
               </div>
             )}

@@ -62,23 +62,6 @@ export function sculptPositions(positions, center, { mode = 'raise', radius = 10
   return moved;
 }
 
-// Collision follows only where it is the same surface: a tunnel's floor stays under a raised roof.
-export function sculptCollision(verts, center, options, reach = 1500) {
-  const near = [];
-  const r = options.radius;
-  for (let i = 0; i < verts.length; i += 3) {
-    if (Math.abs(verts[i + 1] - center[1]) > reach) continue;
-    if ((verts[i] - center[0]) ** 2 + (verts[i + 2] - center[2]) ** 2 >= r * r) continue;
-    near.push(i);
-  }
-  if (!near.length) return 0;
-  const flat = new Float32Array(near.length * 3);
-  near.forEach((at, k) => flat.set([verts[at], verts[at + 1], verts[at + 2]], k * 3));
-  const moved = sculptPositions(flat, center, options);
-  near.forEach((at, k) => { verts[at + 1] = flat[k * 3 + 1]; });
-  return moved;
-}
-
 // Writes sculpted positions back into the file, and the bounds the game culls the model with.
 export function writeSculptModel(data, sculpt) {
   const parsed = parseBRRES(data), model = parsed.models.find((m) => m.name === sculpt.model);

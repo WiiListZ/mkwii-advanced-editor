@@ -30,6 +30,7 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-
 import { KCL_TYPES, OBJECT_DISPLAY, categorizeObject, objectDisplayY } from '../data/defs.js';
 import { polygonPieces } from '../formats/brres.js';
 import { ModelLibrary, modelKeyForObject } from './models.js';
+import { KCL_HIGHLIGHT_NONE, kclHighlightTest } from './kcl-highlight.js';
 import { EffectPreview } from './effect-preview.js';
 import { cloneModel, bindCHR, applyCHRFrame, applySRTFrame, applyBillboards, collectBillboards } from './brresmodel.js';
 
@@ -67,6 +68,8 @@ export class Viewport extends EventTarget {
     this.doc = doc;
     this.layers = Object.fromEntries(LAYERS.map((l) => [l, true]));
     this.kclHidden = new Set([0x10]); // fall boundaries hide everything below the track
+    this.kclHighlight = { ...KCL_HIGHLIGHT_NONE };
+    this.kclHighlightCount = 0;
     this.kclOpacity = 1;
     this.kclWireframe = true; // triangle edges help to read the collision shape
     this.paintOverModel = true;
@@ -119,6 +122,8 @@ export class Viewport extends EventTarget {
     // says when not to, as in the Cameras tab, where the view's zoom becomes a shot's).
     this.cameraFov = false;
     this.keepCameraFov = null;
+    // The polygons of the imported model a polygon belongs to (set by the editor), for whole-model clicks.
+    this.modelGroupOf = null;
     this.camera.position.set(0, 25000, 30000);
 
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0x445066, 1.6));
@@ -650,6 +655,8 @@ export class Viewport extends EventTarget {
     const col = this.kclMesh.geometry.attributes.color;
     const c = new THREE.Color();
     const list = only || this.kclTriMap;
+    const hl = this.kclHighlight, test = kclHighlightTest(hl);
+    let count = 0;
     for (const t of list) {
       const i = this.kclDrawIndex[t];
       if (i < 0) continue;
@@ -658,10 +665,23 @@ export class Viewport extends EventTarget {
       // Variants get a slightly different shade so painted areas are distinguishable.
       const v = (flag >> 5) & 7;
       if (v) c.offsetHSL(0, 0, v * 0.03);
+      if (test) {
+        // What the highlight picks is yellow; the rest is dimmed so it stands out.
+        if (test(flag, t, kcl.verts)) { c.setRGB(1, 0.92, 0); count++; }
+        else c.multiplyScalar(0.35);
+      }
       for (let k = 0; k < 3; k++) col.setXYZ(i * 3 + k, c.r, c.g, c.b);
     }
+    if (!only) this.kclHighlightCount = test ? count : 0;
     col.needsUpdate = true;
     this.needsRender = true;
+  }
+
+  // Highlights collision triangles as Lorenzi's KMP Editor does (see kclHighlightTest).
+  setKCLHighlight(highlight) {
+    this.kclHighlight = { ...KCL_HIGHLIGHT_NONE, ...highlight };
+    this.refreshKCLColors();
+    this.dispatchEvent(new Event('kclhighlight'));
   }
 
   clearCollisionToolOverlay() {
@@ -735,6 +755,16 @@ export class Viewport extends EventTarget {
     const lines = {}; // color -> positions
     const arrows = []; // { from, to, color }
     const addLine = (color, a, b) => { (lines[color] ||= []).push(...a, ...b); };
+    // A flat ring of line segments around `c`.
+    const ring = (color, c, radius, steps = 40) => {
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2, b = ((i + 1) / steps) * Math.PI * 2;
+        addLine(color, [c[0] + Math.cos(a) * radius, c[1], c[2] + Math.sin(a) * radius], [c[0] + Math.cos(b) * radius, c[1], c[2] + Math.sin(b) * radius]);
+      }
+    };
+    // Directions of an element turned by `rot` (degrees): where it faces, and its right.
+    const facing = (rot) => { const y = (rot?.[1] || 0) * DEG; return { fwd: [Math.sin(y), 0, Math.cos(y)], side: [Math.cos(y), 0, -Math.sin(y)] }; };
+    const at = (p, { fwd, side }, f, r, up = 0) => [p[0] + fwd[0] * f + side[0] * r, p[1] + up, p[2] + fwd[2] * f + side[2] * r];
     const nextCache = new Map();
     const outlines = [];
 
@@ -790,6 +820,8 @@ export class Viewport extends EventTarget {
           const selected = groupSel || isSel(p.uid);
           if (kind === 'ITPT' && this.modelMode !== 'markers') model(p.uid, 'shell', this.geo.sphere, color, p.pos, { size: s, selected });
           else marker(p.uid, this.geo.sphere, color, p.pos, { size: s * 0.45, selected });
+          // How far drivers may stray from the point (its width x 50 units, as Lorenzi's KMP Editor draws it).
+          if (selected && p.width > 0) ring(color, p.pos, p.width * 50);
           if (i > 0) arrows.push({ from: g.points[i - 1].pos, to: p.pos, color });
         });
         const last = g.points[g.points.length - 1];
@@ -866,6 +898,15 @@ export class Viewport extends EventTarget {
         m.userData.ownGeometry = true;
         this.kmpGroup.add(m);
       }
+    }
+
+    // The start zone behind the first start, while a start is selected (as Lorenzi's KMP Editor
+    // draws it: 5300 units back, 4800 with the close-together grid, 2000 wide).
+    const first = k.KTPT[0];
+    if (this.layers.KTPT && first && k.CKPT.length && k.KTPT.some((e) => isSel(e.uid))) {
+      const dir = facing(first.rot), back = k.STGI?.[0]?.distance ? 4800 : 5300, half = 1000, up = 30;
+      const c = [at(first.pos, dir, 0, -half, up), at(first.pos, dir, 0, half, up), at(first.pos, dir, -back, half, up), at(first.pos, dir, -back, -half, up)];
+      for (let i = 0; i < 4; i++) addLine(COLORS.KTPT, c[i], c[(i + 1) % 4]);
     }
 
     // Start positions: a kart.
@@ -994,6 +1035,16 @@ export class Viewport extends EventTarget {
       }
     }
 
+    // Where the twelve drivers are put back by a selected respawn: 3 rows of 4, 300 apart, behind it.
+    if (this.layers.JGPT) for (const e of k.JGPT) {
+      if (!isSel(e.uid)) continue;
+      const dir = facing(e.rot);
+      for (let f = -600; f <= 0; f += 300) for (let r = -450; r <= 450; r += 300) {
+        const p = at(e.pos, dir, f, r);
+        const ground = this.doc.heights?.groundBelow(p[0], p[2], p[1] + 500, 0);
+        ring(COLORS.JGPT, [p[0], (ground != null && Math.abs(ground - p[1]) < 2000 ? ground : p[1]) + 20, p[2]], 110, 16);
+      }
+    }
     if (this.layers.JGPT) for (const e of k.JGPT) {
       const real = this.modelMode === 'real' ? this.respawnModelProvider?.() : null;
       if (!real) { model(e.uid, 'lakitu', this.geo.cone, COLORS.JGPT, e.pos, { rot: e.rot, size: s * 1.5 }); continue; }
@@ -1183,6 +1234,34 @@ export class Viewport extends EventTarget {
     if (mode === 'replace') this.doc.clearSelection();
     this.selectGeometry(this.modelPieceSelection(mesh, piece.triangles[0]), mode);
     if (focus) this.focusSelection();
+  }
+
+  // Every piece of these polygons of the course model: a whole imported model, made of one polygon
+  // per material.
+  modelPartsSelection(partIndices) {
+    const wanted = new Set(partIndices), pieces = [];
+    this.courseGroup.traverse((o) => {
+      if (!o.isMesh || !wanted.has(o.userData.partIndex) || !o.userData.modelPart) return;
+      for (const piece of polygonPieces(o.userData.modelPart).pieces) pieces.push(this.modelPieceSelection(o, piece.triangles[0]));
+    });
+    return pieces.length ? { ...pieces.at(-1), pieces } : null;
+  }
+
+  selectModelParts(partIndices, mode = 'replace') {
+    if (!this.modelEditingEnabled) return;
+    const selection = this.modelPartsSelection(partIndices);
+    if (!selection) return;
+    if (mode === 'replace') this.doc.clearSelection();
+    if (mode === 'replace') this.selectGeometry(selection);
+    else for (const piece of selection.pieces) this.selectGeometry(piece, mode);
+  }
+
+  // A click on a piece of an imported model takes the whole model (modelGroupOf, set by the editor,
+  // names its polygons); with Alt only that piece.
+  groupedModelSelection(selection, onlyPiece = false) {
+    if (onlyPiece || !selection || selection.type !== 'model') return selection;
+    const parts = this.modelGroupOf?.(selection.modelName, selection.partIndex);
+    return parts?.length ? this.modelPartsSelection(parts) || selection : selection;
   }
 
   selectGeometry(selection, mode = 'replace') {
@@ -1806,7 +1885,8 @@ export class Viewport extends EventTarget {
         this.updateCursor();
         try { c.setPointerCapture(e.pointerId); } catch { /* pointer locked */ }
       }
-      if (e.button === 0 && e.altKey) { this.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE; return; }
+      // Alt + drag turns the view; Alt + click without moving picks one piece of a model.
+      if (e.button === 0 && e.altKey) { this.controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE; down = { x: e.clientX, y: e.clientY, e, moved: false, alt: true }; return; }
       this.controls.mouseButtons.LEFT = null;
       if (e.button !== 0) return;
       if (this.gizmo.dragging || this.gizmo.axis) return;
@@ -1846,7 +1926,9 @@ export class Viewport extends EventTarget {
           const model = this.pickModelHit(at);
           if (model && (!entity || model.distance < entity.distance - this.iconSize * 1.5)) {
             this.doc.clearSelection();
-            this.selectGeometry(model.selection);
+            // What is already selected stays (a menu for it); otherwise the whole imported model.
+            const s = model.selection, inside = this.modelSelections().some((p) => p.partIndex === s.partIndex && p.pieceIndex === s.pieceIndex && p.modelName === s.modelName);
+            if (!inside) this.selectGeometry(this.groupedModelSelection(s, e.altKey));
           } else if (entity) {
             this.selectGeometry(null);
             this.doc.select(entity.key);
@@ -1862,6 +1944,17 @@ export class Viewport extends EventTarget {
       const d = down;
       down = null;
       marquee.style.display = 'none';
+      // Alt + click: one piece of the track model, not the whole imported model it belongs to.
+      if (d.alt) {
+        if (d.moved || this.tool) return;
+        const model = this.modelEditingEnabled ? this.pickModelHit(e) : null;
+        if (!model) return;
+        const mode = e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'add' : 'replace';
+        if (mode === 'replace') this.doc.clearSelection();
+        this.selectGeometry(model.selection, mode);
+        this.emit('click', { key: null, ground: this.pickGround(e) });
+        return;
+      }
       if (this.paintStroke) { this.paintStroke = false; this.emit('paint-end'); return; }
       if (d.free?.started) { this.endFreeDrag(); return; }
       if (d.moved) {
@@ -1898,7 +1991,9 @@ export class Viewport extends EventTarget {
       if (model && (!entity || model.distance < entity.distance - this.iconSize * 1.5)) {
         const mode = e.ctrlKey || e.metaKey ? 'toggle' : e.shiftKey ? 'add' : 'replace';
         if (mode === 'replace') this.doc.clearSelection();
-        this.selectGeometry(model.selection, mode);
+        const grouped = this.groupedModelSelection(model.selection);
+        if (mode === 'replace' || !grouped.pieces) this.selectGeometry(grouped, mode);
+        else for (const piece of grouped.pieces) this.selectGeometry(piece, mode);
         this.emit('click', { key: null, ground: this.pickGround(e) });
         return;
       }
@@ -1945,12 +2040,14 @@ export class Viewport extends EventTarget {
         this.needsRender = true;
         return;
       }
-      if (down?.free) {
+      if (down?.alt) {
+        if (Math.abs(e.clientX - down.x) > 4 || Math.abs(e.clientY - down.y) > 4) down.moved = true;
+      } else if (down?.free) {
         if (down.free.started || Math.abs(e.clientX - down.x) > 4 || Math.abs(e.clientY - down.y) > 4) { down.moved = true; this.moveFreeDrag(e, down.free); }
         return;
       }
       const collisionBox = this.tool?.type === 'geometry' && this.tool.target === 'collision' && down?.e.shiftKey;
-      if (down && !this.paintStroke && (!this.tool || collisionBox) && (Math.abs(e.clientX - down.x) > 4 || Math.abs(e.clientY - down.y) > 4)) {
+      if (down && !down.alt && !this.paintStroke && (!this.tool || collisionBox) && (Math.abs(e.clientX - down.x) > 4 || Math.abs(e.clientY - down.y) > 4)) {
         down.moved = true;
         const r = this.container.getBoundingClientRect();
         const x0 = Math.min(down.x, e.clientX) - r.left, y0 = Math.min(down.y, e.clientY) - r.top;

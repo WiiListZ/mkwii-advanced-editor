@@ -15,6 +15,7 @@ import { editor, hasBackend, PATH_KINDS } from "./editor";
 import { contextActions } from "./context-actions";
 import { Map2DPanel } from "./Map2DPanel";
 import { GhostPlayer } from "./dialogs/GhostDialog";
+import { DrivePlayer } from "./DrivePreview";
 import { IntroTimeline } from "./IntroTimeline";
 import { DISCORD_URL, DiscordIcon } from "./updates";
 import { ComparisonBar } from "./dialogs/TrackCompareDialog";
@@ -67,7 +68,7 @@ export function ViewportPanel() {
         <div ref={host} className={`absolute inset-0 [&>canvas]:block [&>canvas]:size-full [&>canvas]:outline-none ${view2D ? "invisible" : ""}`} />
         {!ed.homeVisible && !view2D && !ed.ghostView && <CameraInsetFrame />}
         {!ed.homeVisible && !view2D && !ed.ghostView && <IntroPlayer />}
-        {ed.ghostView && <GhostPlayer />}
+        {ed.ghostView && (ed.ghostView.preview ? <DrivePlayer /> : <GhostPlayer />)}
         {ed.comparison && !ed.homeVisible && !view2D && <ComparisonBar />}
         {(ed.homeVisible || ed.isEmpty) && <Welcome />}
         {!ed.homeVisible && !ed.isEmpty && view2D && <Map2DPanel />}

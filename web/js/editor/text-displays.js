@@ -101,6 +101,18 @@ export const DISPLAYS = {
   yesNoPopup: 'Yes/No question window',
   genericWindow: 'Message window (generic preview)',
   genericRaceWindow: 'Race message window (generic preview)',
+  halfWindow: 'Half-size message window',
+  quarterWindow: 'Small message window',
+  unlockDriver: 'Unlocked: new character',
+  unlockVehicle: 'Unlocked: new vehicle',
+  unlockCourse: 'Unlocked: new course',
+  unlockMii: 'Unlocked: new Mii outfit',
+  onlineComment: 'Online room comment bubble',
+  onlineMatching: 'Online search message',
+  channelMenu: 'Mario Kart Channel menu button',
+  competitionWindow: 'Competition message window',
+  recordRow: 'Records row (licence records)',
+  staffRoll: 'Staff roll (ending credits)',
 };
 
 export const CONTROLLER_PREVIEWS = {
@@ -197,13 +209,21 @@ function modPlacement(file, id) {
   return null;
 }
 
-export const messagePlacement = (file, id) => MESSAGE_PLACEMENTS.get(`${file}:${id}`) || modPlacement(file, id);
+// StaffRoll.bmg holds only the ending credits: its 100 messages, 0x22C4–0x2327, are the titles and names of the staff roll.
+const staffRollPlacement = (file, id) => file === 'StaffRoll' && id >= 0x22c4 && id <= 0x2327
+  ? { file, id, display: 'staffRoll', control: ['ending', 'StaffRollCenterName', 'TextBox_00'], singleLine: false } : null;
+
+export const messagePlacement = (file, id) => MESSAGE_PLACEMENTS.get(`${file}:${id}`) || modPlacement(file, id) || staffRollPlacement(file, id);
 // Messages whose screen is not known show as text only: the game code, not the files, decides
 // where they appear, and a guessed screen would be misleading. The generic windows stay available
 // to choose by hand.
 export const defaultDisplay = (file, id, _text) => messagePlacement(file, id)?.display || 'font';
 
-export const DISPLAY_ARCHIVES = { mainMenu: ['Title.szs'], pressStart: ['Title.szs'], awardMessage: ['Award.szs'], ghostMessage: ['Race.szs'], liveMessage: ['Race.szs'], genericRaceWindow: ['Race.szs'], raceIntro: ['Race.szs'], pauseMenu: ['Race.szs'], afterRaceMenu: ['Race.szs'], raceMessage: ['Race.szs'], raceCountdown: ['Race.szs'], raceStatus: ['Race.szs'], resultPosition: ['Race.szs'], controllerHelp: ['Race.szs'] };
+export const DISPLAY_ARCHIVES = {
+  unlockDriver: ['Present.szs'], unlockVehicle: ['Present.szs'], unlockCourse: ['Present.szs'], unlockMii: ['Present.szs'],
+  onlineComment: ['Globe.szs'], onlineMatching: ['Globe.szs'], channelMenu: ['Channel.szs'], competitionWindow: ['Channel.szs'],
+  recordRow: ['MenuOther.szs'], staffRoll: ['MenuOther.szs'],
+  mainMenu: ['Title.szs'], pressStart: ['Title.szs'], awardMessage: ['Award.szs'], ghostMessage: ['Race.szs'], liveMessage: ['Race.szs'], genericRaceWindow: ['Race.szs'], raceIntro: ['Race.szs'], pauseMenu: ['Race.szs'], afterRaceMenu: ['Race.szs'], raceMessage: ['Race.szs'], raceCountdown: ['Race.szs'], raceStatus: ['Race.szs'], resultPosition: ['Race.szs'], controllerHelp: ['Race.szs'] };
 export const archivesFor = (display) => display === 'font' ? ['Font.szs'] : ['Font.szs', ...(DISPLAY_ARCHIVES[display] || ['MenuSingle.szs'])];
 
 const button = (t) => ({ text: t, text_shadow: t, text_light_01: t, text_light_02: t });
@@ -469,6 +489,63 @@ export function drawDisplay(assets, ctx, display, { file, id, text, lookup, prev
     menu();
     assets.drawControl(ctx, 'bg', 'MenuObiInstructionText', 'MenuObiInstructionText', { text: { text: shown } });
     back();
+    return;
+  }
+
+  // The smaller message windows of the menus (MenuOther and every menu archive).
+  if (display === 'halfWindow' || display === 'quarterWindow') {
+    menu();
+    const ctrl = display === 'halfWindow' ? 'MessageWindowHalf' : 'MessageWindowQuarter';
+    assets.drawControl(ctx, 'message_window', ctrl, ctrl, { text: { text: shown } });
+    back(); return;
+  }
+
+  // Present.szs: the screen that shows what was just unlocked, with its own bars and window.
+  const unlocked = { unlockDriver: 'Driver', unlockVehicle: 'Vehicle', unlockCourse: 'Course', unlockMii: 'Mii' }[display];
+  if (unlocked) {
+    menuBackdrop(assets, ctx);
+    assets.drawControl(ctx, 'common', 'MenuBG', 'MenuBG');
+    assets.drawControl(ctx, 'control', `${unlocked}_MenuObiTop`, 'MenuObiTop');
+    assets.drawControl(ctx, 'control', `${unlocked}_MenuObiBottom`, 'MenuObiBottom');
+    assets.drawControl(ctx, 'control', `${unlocked}_MessageWindowHalf`, 'MessageWindowHalf', { text: { text: shown } });
+    return;
+  }
+
+  // Globe.szs: the online rooms over the globe.
+  if (display === 'onlineComment' || display === 'onlineMatching') {
+    const g = ctx.createRadialGradient(W / 2, H * 0.55, H * 0.05, W / 2, H * 0.55, H * 0.75);
+    g.addColorStop(0, '#1f4d7a'); g.addColorStop(1, '#070d1a');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    if (display === 'onlineComment') assets.drawControl(ctx, 'globe', 'CommentWindow', 'Comment', { anims: ['fade_in@end'], text: { text: shown, text_shadow: shown } });
+    else assets.drawControl(ctx, 'globe', 'MatchingMessageWindow', 'RandomMatchingMessageWindow', { anims: ['fade_in@end'], text: { text: shown, text_shadow: shown } });
+    return;
+  }
+
+  // Channel.szs: the Mario Kart Channel.
+  if (display === 'channelMenu') {
+    menu();
+    assets.drawControl(ctx, 'button', 'ChannelMenu', 'Ranking', { anims: ['select@end'], text: { text: shown, text_light_01: shown } });
+    back(); return;
+  }
+  if (display === 'competitionWindow') {
+    menuBackdrop(assets, ctx);
+    assets.drawControl(ctx, 'bg', 'EventObiTop', 'MenuObiTop');
+    assets.drawControl(ctx, 'bg', 'EventObiBottom', 'MenuObiBottom');
+    assets.drawControl(ctx, 'control', 'EventMessageWindow', 'MessageWindow', { text: { text: shown } });
+    return;
+  }
+
+  // MenuOther.szs: a licence's records, one row per record.
+  if (display === 'recordRow') {
+    menu();
+    assets.drawControl(ctx, 'control', 'Record', 'Record_0', { text: { menu_text: shown } });
+    back(); return;
+  }
+
+  // MenuOther.szs: the ending's credits, one title or name at a time over the black of the ending.
+  if (display === 'staffRoll') {
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    assets.drawControl(ctx, 'ending', 'StaffRollCenterName', 'EndingMovieStaffRoll', { anims: ['in@end'], text: { TextBox_00: shown } });
     return;
   }
 

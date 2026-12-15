@@ -64,6 +64,8 @@ try {
       } else void q.continue();
     });
     const clickText = async (scope: string, text: string) => {
+      // A closing dialog keeps the window under it from taking clicks until its exit animation ends.
+      await page.waitForFunction(() => !document.querySelector('[data-state="closed"][role="dialog"], [data-state="closed"][role="alertdialog"]'));
       const handle = await page.evaluateHandle((scope, text) => [...document.querySelectorAll<HTMLElement>(scope)].find((el) => el.textContent?.trim() === text && el.closest('[role="dialog"]')?.getAttribute("data-state") !== "closed") || null, scope, text);
       const element = handle.asElement();
       if (!element) throw new Error(`Missing ${text}`);
@@ -87,13 +89,17 @@ try {
     await clickText('[role="dialog"] form button', "Continue");
     await page.waitForSelector("[data-cup-play]");
     await page.waitForSelector('[role="dialog"] form', { hidden: true });
+    // Until its exit animation ends, a closing dialog keeps the window under it from taking clicks.
+    await page.waitForFunction(() => !document.querySelector('[data-state="closed"][role="dialog"], [data-state="closed"][role="alertdialog"]'));
     const originals = '[aria-label="Keep original game cups"]';
     check(await page.$eval(originals, (el) => el.getAttribute("aria-checked") === "true") && await page.$$eval("[data-original-cup]", (els) => els.length === 8), `${name}: the original eight cups coexist with the custom cup by default`);
+    // An original cup opens with its tracks to edit, as in the game's own cups (applied to the game folder).
     await page.click('[data-original-cup="0"]');
-    await page.waitForSelector('[data-original-cup-view="0"]');
-    check(await page.$$eval("[data-original-track]", (els) => els.length === 4) && await page.$eval('[data-original-cup-view="0"]', (el) => el.textContent?.includes("Luigi Circuit")), `${name}: original cups can be browsed without replacing their tracks`);
+    await page.waitForFunction(() => document.body.innerText.includes("Original game cup 1 of 8") && document.querySelectorAll('[data-slot$="_course"]').length === 4);
+    check(await page.$eval('[data-slot="beginner_course"]', (el) => el.textContent?.includes("Luigi Circuit")), `${name}: original cups can be opened and edited beside the custom cups`);
     if (process.argv[2]) await page.screenshot({ path: join(process.argv[2], `new-cups-${name}-originals.png`) });
-    await clickText('[data-original-cup-view] button', "Back to custom cups");
+    await page.click("[data-custom-cup]");
+    await page.waitForFunction(() => !document.body.innerText.includes("Original game cup 1 of 8"));
     await page.click(originals);
     check(await page.$$eval("[data-original-cup]", (els) => els.length === 0), `${name}: hiding original cups keeps the custom cup intact`);
     await page.click(originals);
@@ -108,7 +114,7 @@ try {
       await page.waitForSelector('[role="menu"]');
       if (backup && i === 0) {
         await clickText('[role="menuitem"]', "New custom track (draw it)…");
-        await page.waitForFunction(() => document.body.textContent?.includes("Three steps: draw the shape"));
+        await page.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
         await clickText('[role="dialog"] button', "Generate track");
       } else await clickText('[role="menuitem"]', "Track file (.szs, .wbz…)…");
       await page.waitForFunction((i) => document.querySelector(`[data-pack-track="${i}"]`)?.textContent?.includes("ready to use"), {}, i);
@@ -139,9 +145,9 @@ try {
     await clickText('[data-pack-track="0"] button', "Replace");
     check(!await page.$eval('[role="menu"]', (el) => el.textContent?.includes("Rename")), `${name}: Replace does not contain Rename`);
     await clickText('[role="menuitem"]', "Create a new track…");
-    await page.waitForFunction(() => document.body.textContent?.includes("Three steps: draw the shape"));
+    await page.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
     await clickText('[role="dialog"] button', "Cancel");
-    await page.waitForFunction(() => !document.body.textContent?.includes("Three steps: draw the shape"));
+    await page.waitForFunction(() => !document.querySelector("[data-track-generator]"));
     check(await page.$eval('[data-pack-track="0"]', (el) => el.textContent?.includes("Named from button")), `${name}: cancelling creation leaves the mod track in place`);
     if (process.argv[2]) await page.screenshot({ path: join(process.argv[2], `new-cups-${name}-before.png`) });
     await clickText('[role="dialog"] button', "Apply changes…");
@@ -159,7 +165,7 @@ try {
       await clickText('[role="dialog"] form button', "Fill and review…");
     }
     await page.waitForFunction(() => document.body.textContent?.includes("Apply the new cups to the mod?"));
-    await page.waitForSelector('[role="dialog"] [role="checkbox"]');
+    await page.waitForSelector('[role="dialog"] [data-backup-checkbox]');
     const backupCount = (await listSnapshots(temp)).length;
     if (!backup) await clickText('[role="dialog"] label', "Make a backup first?");
     await clickText('[role="dialog"] button', backup ? "Back up and apply" : "Apply without backup");
@@ -193,8 +199,9 @@ try {
     revealFailure = false;
     if (process.argv[2]) await page.screenshot({ path: join(process.argv[2], `new-cups-${name}-after.png`) });
     const config = parsePulsarConfig(new Uint8Array(readFileSync(join(destination, name, "Binaries", "Config.pul")))) as any;
-    check(config.cupCount === 1 && config.regsMode === 1 && config.tracks.length === 4, `${name}: one custom cup follows the original game cups`);
-    check(new Set(config.tracks.map((t: any) => t.crc)).size === 4, `${name}: repeated files have separate track identities`);
+    // Pulsar shows cups in pairs: an odd count gets a copy of the first cup to fill the pair (without it the game crashes).
+    check(config.cupCount === 2 && config.regsMode === 1 && config.tracks.length === 8 && config.tracks.slice(4).every((t: any, i: number) => t.slot === config.tracks[i].slot && t.music === config.tracks[i].music), `${name}: one custom cup, paired with its copy, follows the original game cups`);
+    check(new Set(config.tracks.map((t: any) => t.crc)).size === config.tracks.length, `${name}: repeated files have separate track identities`);
     if (backup) {
       const generatedTarget = await browser.waitForTarget((t) => new URL(t.url() || "about:blank").searchParams.get("open") === generatedPath);
       const generatedEditor = (await generatedTarget.page())!;
@@ -222,12 +229,13 @@ try {
         await clickText('[role="dialog"] button', "Back up and apply");
         await page.waitForFunction((enabled) => document.querySelector('[aria-label="Keep original game cups"]')?.getAttribute("aria-checked") === String(enabled) && document.body.textContent?.includes("No changes"), {}, enabled);
         const changed = parsePulsarConfig(new Uint8Array(readFileSync(join(destination, name, "Binaries", "Config.pul"))));
-        check(changed.regsMode === (enabled ? 1 : 0) && changed.cupCount === 1 && readFileSync(join(destination, name, "Tracks", "0.szs")).equals(customBefore), `${name}: original-cup availability persists after Apply without changing custom tracks`);
+        check(changed.regsMode === (enabled ? 1 : 0) && changed.cupCount === 2 /* with its pair copy */ && readFileSync(join(destination, name, "Tracks", "0.szs")).equals(customBefore), `${name}: original-cup availability persists after Apply without changing custom tracks`);
         const guide = readFileSync(join(destination, name, "HOW TO PLAY.txt"), "utf8");
         check(guide.includes(enabled ? "available together" : "custom cups only"), `${name}: Riivolution instructions match the saved original-cup setting`);
       }
       await clickText('[role="dialog"] button', "New cup");
-      await page.waitForSelector('[data-pack-track="4"]');
+      // The pair copy written by the first Apply is a cup of its own now: the new cup is the third.
+      await page.waitForSelector('[data-pack-track="8"]');
       await clickText('[role="dialog"] button', "Apply changes…");
       await page.waitForSelector('[role="dialog"] form');
       await clickText('[role="dialog"] form button', "Fill and review…");
@@ -237,7 +245,7 @@ try {
       const repeatError = await page.$eval('body', (b) => b.querySelector('[role="alertdialog"]')?.textContent);
       if (repeatError) throw new Error(repeatError);
       const repeated = parsePulsarConfig(new Uint8Array(readFileSync(join(destination, name, "Binaries", "Config.pul"))));
-      check(repeated.cupCount === 2 && new Set(repeated.tracks.map((t: any) => t.crc)).size === 8 && repeated.tracks[0].crc === config.tracks[0].crc && [4, 5, 6, 7].every((i) => readFileSync(join(destination, name, "Tracks", `${i}.szs`)).equals(customBefore)), `${name}: an additional empty cup can repeat a saved track with fresh identities while keeping the original custom tracks intact`);
+      check(repeated.cupCount === 4 /* three and the pair copy */ && new Set(repeated.tracks.map((t: any) => t.crc)).size === 16 && repeated.tracks[0].crc === config.tracks[0].crc && [8, 9, 10, 11].every((i) => readFileSync(join(destination, name, "Tracks", `${i}.szs`)).equals(customBefore)), `${name}: an additional empty cup can repeat a saved track with fresh identities while keeping the original custom tracks intact`);
     }
     await clickText('[data-cup-play] button', "Open Riivolution editor…");
     await page.waitForSelector('[aria-label="Close Riivolution editor"]');

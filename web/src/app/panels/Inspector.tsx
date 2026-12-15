@@ -1,7 +1,8 @@
 import * as React from "react";
+import { NumberStepper } from "@/components/ui/number-stepper";
 import {
   ArrowDownToLine, ArrowRight, BrickWall, ChevronRight, ClipboardPaste, Compass, Copy, Crosshair, ImagePlus, Lightbulb, MoveHorizontal, Paintbrush, Plus, Settings2, StretchHorizontal, Trash2, X,
-  Volume2, Sparkles, Shapes,
+  Volume2, Sparkles, Shapes, Flag, Rocket, Unlink, Rows3, ListChecks, Target, Mountain,
 } from "lucide-react";
 import { primitiveName } from "../../../js/editor/primitive-store.js";
 import { lapCode as lapCodeLines } from "../../../js/editor/game-codes.js";
@@ -35,9 +36,12 @@ import { dialogs } from "../dialogs-store";
 import { toast } from "sonner";
 import { api } from "../../../js/api.js";
 import { replaceBRRESTexture } from "../../../js/formats/brres.js";
+import { checkpointProgress } from "../../../js/editor/checkpoint-progress.js";
 import { cn } from "@/lib/utils";
+import { NumberField } from "../number-field";
+import { kartsText, sizeText } from "../model-size";
 
-type Field = { key: string; label: string; type: string; step?: number; min?: number; max?: number; options?: string[]; list?: string; none?: number | null; noneLabel?: string; hint?: string };
+type Field = { key: string; label: string; type: string; step?: number; min?: number; max?: number; options?: string[]; values?: number[]; list?: string; none?: number | null; noneLabel?: string; hint?: string };
 
 const pos: Field = { key: "pos", label: "Position", type: "vec3" };
 const rot: Field = { key: "rot", label: "Rotation (°)", type: "vec3", step: 1 };
@@ -69,7 +73,36 @@ const SCHEMA: Record<string, Field[]> = {
     { key: "speedMod", label: "Speed multiplier", type: "speed" }],
 };
 
-const f32FromHigh16 = (v: number) => { if (!v) return 1; const b = new DataView(new ArrayBuffer(4)); b.setUint16(0, v); return b.getFloat32(0); };
+// What the two settings of an area mean for its type (the names Lorenzi's KMP Editor gives them).
+const AREA_SETTINGS: Record<number, [string, string?]> = {
+  1: ["Effect (0 leaves, 1 leaves upward)"],
+  2: ["BFG entry"],
+  3: ["Acceleration", "Route speed"],
+  6: ["BBLM entry", "Fade time (frames)"],
+  8: ["Group ID"],
+  9: ["Group ID"],
+};
+
+function fieldsFor(info: any): Field[] {
+  const fields = SCHEMA[info.kind] || [];
+  if (info.kind !== "AREA") return fields;
+  const { type, route } = info.item;
+  let names: (string | undefined)[] = AREA_SETTINGS[type] || [];
+  let hint: string | undefined;
+  if (type === 10) {
+    // Conditional out of bounds: LE-CODE turns the fall boundary on only in part of the lap.
+    names = route === 1 ? ["Setting (LE-CODE)", "KCP number (LE-CODE)"] : ["Start checkpoint (LE-CODE)", "End checkpoint (LE-CODE)"];
+    hint = "Conditional out of bounds: only LE-CODE reads this. The normal game ignores it and the area is always a fall boundary.";
+  }
+  return fields.map((f) => {
+    if (type === 10 && f.key === "route") return { key: "route", label: "Condition (LE-CODE)", type: "select", options: ["Checkpoint range", "KCP region"], values: [0xff, 1], hint };
+    if (f.key === "setting1" && names[0]) return { ...f, label: names[0], hint };
+    if (f.key === "setting2" && names[1]) return { ...f, label: names[1], hint };
+    return f;
+  });
+}
+
+const f32FromHigh16 =(v: number) => { if (!v) return 1; const b = new DataView(new ArrayBuffer(4)); b.setUint16(0, v); return b.getFloat32(0); };
 const high16FromF32 = (f: number) => { if (f === 1) return 0; const b = new DataView(new ArrayBuffer(4)); b.setFloat32(0, f); return b.getUint16(0); };
 const fmt = (n: number, int: boolean) => (int ? String(n) : String(Number(n.toFixed(3))));
 
@@ -127,14 +160,47 @@ function ScrubNumber({ label, color, value, onLive, onCommit, step = 1, int, min
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
   };
+  // The arrows and the wheel (on the focused box) step the value; one press or one turn of the
+  // wheel is one edit, undone in one go.
+  const nudging = React.useRef<number | null>(null);
+  const nudge = (direction: number, big: boolean, count = 1) => {
+    if (nudging.current === null) { editor.doc.beginEdit(); nudging.current = value ?? 0; }
+    let v = nudging.current + direction * step * count * (big ? 10 : 1);
+    v = int ? Math.round(v) : Math.round(v * 1000) / 1000;
+    if (min !== undefined) v = Math.max(min, v);
+    if (max !== undefined) v = Math.min(max, v);
+    nudging.current = v;
+    onLive(v);
+    editor.doc.live();
+  };
+  const stopNudge = () => { if (nudging.current !== null) { nudging.current = null; editor.doc.endEdit("Edit value"); } };
+  const box = React.useRef<HTMLDivElement>(null);
+  // Every step draws the panel again: the edit goes on until the arrows or the wheel are let go.
+  const latest = React.useRef({ nudge, stopNudge }); latest.current = { nudge, stopNudge };
+  React.useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    let idle: number | undefined;
+    const wheel = (e: WheelEvent) => {
+      if (!el.contains(document.activeElement) || !e.deltaY) return;
+      e.preventDefault();
+      latest.current.nudge(e.deltaY < 0 ? 1 : -1, e.shiftKey);
+      window.clearTimeout(idle);
+      idle = window.setTimeout(() => latest.current.stopNudge(), 350);
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => { el.removeEventListener("wheel", wheel); window.clearTimeout(idle); latest.current.stopNudge(); };
+  }, []);
+  const at = value ?? 0;
   return (
-    <div className="flex h-7 min-w-0 flex-1 items-center overflow-hidden rounded-md border border-input bg-black/20 focus-within:ring-2 focus-within:ring-ring">
+    <div ref={box} className="flex h-7 min-w-0 flex-1 items-center overflow-hidden rounded-md border border-input bg-black/20 focus-within:ring-2 focus-within:ring-ring">
       <Hint title="Drag to change" text="Drag left or right to change the value. Hold Shift for big steps, Alt for small steps.">
         <span onPointerDown={onPointerDown} className={cn("flex h-full cursor-ew-resize select-none items-center border-r bg-muted px-1.5 text-[10px] font-bold hover:bg-accent", color)}>
           {label}
         </span>
       </Hint>
       <NumberInput value={value} onCommit={onCommit} int={int} min={min} max={max} />
+      <NumberStepper className="static h-full shrink-0 rounded-none border-y-0 border-r-0" canUp={max === undefined || at < max} canDown={min === undefined || at > min} onStep={nudge} onDone={stopNudge} />
     </div>
   );
 }
@@ -199,6 +265,7 @@ export function Inspector() {
     if (parts.length + infos.length > 1) return <div className="flex flex-col gap-3 p-4">
       <div className="text-sm font-semibold">{parts.length} track model part{parts.length === 1 ? "" : "s"}{infos.length ? ` and ${infos.length} track item${infos.length === 1 ? "" : "s"}` : ""} selected</div>
       <p className="text-xs text-muted-foreground">Move, rotate or scale the selection together. Shift adds parts and Ctrl toggles them. Drag a box in the 3D view to select several items.</p>
+      {!infos.length && <ModelSize />}
       <Button size="sm" variant="secondary" onClick={() => ed.generateCollisionForSelection()}><BrickWall /> Generate collision…</Button>
       <RemoveSelectionCollision />
       <Button size="sm" variant="ghost" className="text-destructive" onClick={() => ed.cmd("delete")}><Trash2 /> Delete selected parts</Button>
@@ -283,6 +350,12 @@ export function Inspector() {
         {hasPos && <Hint title="Snap to ground" text="Place the selection on the surface below it." shortcut="G"><Button size="sm" variant="secondary" onClick={() => ed.cmd("snapGround")}><ArrowDownToLine /> Ground</Button></Hint>}
         {hasRot && <Hint title="Align to route" text="Turn to face along the nearest enemy route."><Button size="sm" variant="secondary" onClick={() => ed.cmd("alignRoute")}><Compass /> Align</Button></Hint>}
         {infos.length >= 3 && <Hint title="Distribute" text="Space the selected points evenly between the first and the last."><Button size="sm" variant="secondary" onClick={() => ed.cmd("distribute")}><StretchHorizontal /> Distribute</Button></Hint>}
+        {infos.length === 1 && ["ENPT", "ITPT", "CKPT", "KTPT"].includes(primary.kind) && !(primary.index === 0 && (primary.groupIndex ?? 0) === 0) && <Hint title="Make first" text={primary.kind === "KTPT" ? "Make this the first start: the one the game uses." : "Make this the first point of the whole section: CPU drivers start from the first enemy point. A loop of one group is turned round; otherwise the group is split here."}><Button size="sm" variant="secondary" onClick={() => ed.cmd("makeFirst")}><Flag /> Make first</Button></Hint>}
+        {infos.length === 1 && primary.kind === "ITPT" && primary.index === 0 && d.kmp.ITPT.some((g: any) => g.next.length > 1 && g.next.includes(primary.groupIndex) && g.next[0] !== primary.groupIndex) && <Hint title="Bullet Bill route" text="At the fork before this route, Bullet Bill follows the first way out. Make it this one."><Button size="sm" variant="secondary" onClick={() => ed.cmd("billRoute")}><Rocket /> Bullet Bill way</Button></Hint>}
+        {infos.some((info: any) => ["ENPT", "ITPT", "CKPT"].includes(info.kind === "GROUP" ? info.section : info.kind)) && <Hint title="Unlink" text="Remove the links between the groups of the selected points, or every link of the group when they are all in one."><Button size="sm" variant="secondary" onClick={() => ed.cmd("unlink")}><Unlink /> Unlink</Button></Hint>}
+        {infos.length === 2 && infos[0].kind === infos[1].kind && infos[0].item.pos && infos[0].kind !== "CAME" && <Hint title="Fill in between" text="Add evenly spaced copies on the line between the two selected elements."><Button size="sm" variant="secondary" onClick={() => ed.cmd("fillBetween")}><Rows3 /> Fill in between…</Button></Hint>}
+        {infos.length === 1 && primary.kind === "CNPT" && <Hint title="Show its trigger" text="Highlight the collision that fires this cannon: Cannon activator triangles whose variant is this cannon's number."><Button size="sm" variant="secondary" disabled={!d.kcl} onClick={() => ed.showCannonTrigger(primary.index)}><Target /> Show its trigger</Button></Hint>}
+        {infos.length === 1 && (primary.kind === "AREA" || primary.kind === "CAME") && <Hint title="Select the same type" text={`Select every ${primary.kind === "AREA" ? "area" : "camera"} of this type.`}><Button size="sm" variant="secondary" onClick={() => ed.cmd("selectSameType")}><ListChecks /> Same type</Button></Hint>}
         <Hint title="Duplicate" text="Copy the selection next to the original." shortcut="Ctrl+D"><Button size="sm" variant="secondary" onClick={() => ed.cmd("duplicate")}><Copy /> Duplicate</Button></Hint>
         <Hint title="Focus" text="Move the camera to the selection." shortcut="F"><Button size="sm" variant="secondary" onClick={() => ed.viewport.focusSelection()}><Crosshair /> Focus</Button></Hint>
         {infos.some((info: any) => info.kind === "GOBJ") && <Hint title="Generate collision" text={infos.length > 1 ? "Add static collision for the models of the selected objects to the course KCL. It will not move with them." : "Add a static copy of this object's model to the course KCL. It will not move with the object."}><Button size="sm" variant="secondary" disabled={!d.szs} onClick={() => ed.generateCollisionForSelection()}><BrickWall /> Generate collision…</Button></Hint>}
@@ -299,10 +372,17 @@ export function Inspector() {
         : primary.kind === "ROUTE" ? <RouteEditor info={primary} />
         : (
           <div className="flex flex-col gap-4">
-            {(SCHEMA[primary.kind] || [])
+            {fieldsFor(primary)
               .filter((f) => !(primary.kind === "CKPT" && primary.side) || f.key === (primary.side === "L" ? "left" : "right"))
               .map((f) => <FieldEditor key={f.key} info={primary} f={f} bulk={sameKind} />)}
             {primary.kind === "GOBJ" && infos.length === 1 && <ObjectAppearance objectId={primary.item.objectId} />}
+            {primary.kind === "CKPT" && (() => {
+              const progress = checkpointProgress(d.kmp.CKPT, primary.groupIndex, primary.index);
+              return <p className="m-0 text-[11px] leading-relaxed text-muted-foreground" data-lap-progress>
+                {progress ? <>Lap progress: <span className="font-medium tabular-nums text-foreground">{progress.percent.toFixed(1)}%</span> · group layer {progress.layer} of {progress.layers}</>
+                  : "This group cannot be reached from the lap checkpoint along the links: drivers never count it."}
+              </p>;
+            })()}
             {/* A route's own settings, also reachable from one of its points (clicking in the 3D view selects a point). */}
             {primary.kind === "POTI" && primary.route && <>
               <Separator />
@@ -537,6 +617,47 @@ function RemoveSelectionCollision() {
   </Hint>;
 }
 
+// The size of the selected pieces of the track model, which model is theirs, and Scale by a number.
+function ModelSize() {
+  const ed = useEditor("ui", "doc");
+  const selected = ed.geometrySelection, vp = ed.viewport;
+  const pieces = vp?.modelSelections(selected) || [];
+  const [factor, setFactor] = React.useState(2);
+  const [collision, setCollision] = React.useState(true);
+  const [busy, setBusy] = React.useState(false);
+  if (!pieces.length) return null;
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const piece of pieces) for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a], piece.min?.[a] ?? Infinity); max[a] = Math.max(max[a], piece.max?.[a] ?? -Infinity); }
+  const size = max.map((v, a) => Math.max(0, v - min[a])), longest = Math.max(...size);
+  const imported = ed.importedModelOf(selected.modelName, selected.partIndex);
+  const whole = imported && imported.parts.every((part: number) => pieces.some((p: any) => p.partIndex === part));
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const moved = await ed.scaleModelPieces(pieces, factor, { collision, label: `Scale ${pieces.length === 1 ? selected.name : `${pieces.length} track model pieces`} ×${+factor.toPrecision(4)}` });
+      if (moved === null) return;
+      toast.success(`Scaled ×${+factor.toPrecision(4)}`, { description: moved ? `${moved.toLocaleString()} collision triangles under it were scaled too. Ctrl+Z undoes both.` : collision ? "No collision was found under it: add it with Generate collision…" : "Its collision was left as it was." });
+    } catch (e: any) { toast.error("Could not scale it", { description: e.message }); }
+    finally { setBusy(false); }
+  };
+  return <div className="space-y-2" data-model-size>
+    <div className="text-xs font-semibold">Size</div>
+    <p className="m-0 text-xs tabular-nums" data-model-size-value={size.map((v) => Math.round(v)).join(",")}>{sizeText(size)} units <span className="text-muted-foreground">(width × height × depth), {kartsText(longest)} long</span></p>
+    {imported && <p className="m-0 text-[11px] text-muted-foreground">
+      {whole ? `All of ${imported.entry.name}` : `A piece of ${imported.entry.name}`}: a click selects the whole imported model, Alt + click one piece.
+      {!whole && <> <button type="button" className="cursor-pointer underline" onClick={() => vp.selectModelParts(imported.parts)}>Select all of it</button></>}
+    </p>}
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="text-xs text-muted-foreground">Scale ×</span>
+      <NumberField aria-label="Scale selected model by" className="h-7 w-20 text-xs" min={0.001} max={10000} step={0.1} commit value={factor} onValue={(v) => v > 0 && setFactor(v)} />
+      {[.5, 2, 10, 100].map((v) => <Button key={v} size="sm" variant={factor === v ? "secondary" : "ghost"} className="h-7 px-1.5 text-[11px]" onClick={() => setFactor(v)}>×{v}</Button>)}
+      <Button size="sm" className="h-7 px-2 text-xs" disabled={busy || factor === 1} onClick={() => void apply()}>Scale</Button>
+    </div>
+    <p className="m-0 text-[11px] text-muted-foreground">Becomes {sizeText(size.map((v) => v * factor))} units. It grows from the middle of its base. A kart is about 150 units wide; most tracks are 20,000 to 50,000 units long.</p>
+    <label className="flex cursor-pointer items-center gap-2 text-xs"><Checkbox checked={collision} onCheckedChange={(v) => setCollision(!!v)} aria-label="Scale its collision too" /> Scale the collision under it too</label>
+  </div>;
+}
+
 function ModelInspector() {
   const ed = useEditor("ui", "doc", "settings");
   const selected = ed.geometrySelection;
@@ -553,8 +674,9 @@ function ModelInspector() {
           <div className="min-w-0 flex-1 truncate text-sm font-semibold">{primitive ? primitiveName(primitive) : selected.name}</div>
           <span className="shrink-0 text-[11px] text-muted-foreground">{primitive ? "Editable primitive" : "Track model"}</span>
         </div>
-        <p className="mt-1 text-xs text-muted-foreground">Use Move, Rotate or Scale in the toolbar. Save the SZS to keep the change.</p>
+        <p className="mt-1 text-xs text-muted-foreground">Use Move, Rotate or Scale in the toolbar, or Scale below. Save the SZS to keep the change.</p>
       </div>
+      <ModelSize />
       {primitive && <Hint title="Edit this primitive" text="Opens the shape's settings again: Apply builds it again where it stands now, with its collision. Ctrl+Z brings back the shape it had.">
         <Button size="sm" className="self-start" onClick={() => dialogs.open("primitive", { edit: primitive })} data-edit-primitive><Shapes /> Edit this primitive…</Button>
       </Hint>}
@@ -564,6 +686,7 @@ function ModelInspector() {
         <Button size="sm" variant="secondary" onClick={() => ed.cmd("duplicate")}><Plus /> Duplicate</Button>
         <Button size="sm" variant="secondary" disabled={!ed.doc.szs} onClick={() => ed.generateCollisionForSelection()} title="Generate course KCL from this selected model part"><BrickWall /> Generate collision…</Button>
         <RemoveSelectionCollision />
+        <Button size="sm" variant="secondary" disabled={!ed.doc.szs} title="Raise, lower, flatten or smooth the track model with a brush" onClick={() => ed.cmd("sculpt")}><Mountain /> Sculpt (beta)…</Button>
         <Button size="sm" variant="secondary" title="Positions and texture coordinates of this part, value by value" onClick={() => void ed.editTrackVertices(selected.modelName, selected.partIndex)}>Vertices and UVs…</Button>
         <Button size="sm" variant="secondary" title="Place one of the game's ambient sounds (river, waterfall, sea, audience…) at this part" disabled={!selected.min || !selected.max}
           onClick={() => void ed.addAmbientSound([0, 1, 2].map((c) => (selected.min[c] + selected.max[c]) / 2))}><Volume2 /> Add a sound here…</Button>
@@ -613,7 +736,7 @@ function commit(info: any, key: string, value: any, bulk: boolean, label?: strin
 
 function FieldEditor({ info, f, bulk }: { info: any; f: Field; bulk: boolean }) {
   const ed = editor, d = ed.doc, it = info.item, k = d.kmp;
-  const help = fieldHelp(info.kind, f.key) || f.hint;
+  const help = f.hint || fieldHelp(info.kind, f.key);
   const setIndex = (idx: number) => (v: number) => { const arr = [...it[f.key]]; arr[idx] = v; commit(info, f.key, arr, false); };
   const liveIndex = (idx: number) => (v: number) => { it[f.key] = [...it[f.key]]; it[f.key][idx] = v; };
 
@@ -644,8 +767,8 @@ function FieldEditor({ info, f, bulk }: { info: any; f: Field; bulk: boolean }) 
         <Select value={String(it[f.key])} onValueChange={(v) => commit(info, f.key, Number(v), bulk)}>
           <SelectTrigger><SelectValue /></SelectTrigger>
           <SelectContent>
-            {f.options!.map((o, i) => <SelectItem key={i} value={String(i)}>{o}</SelectItem>)}
-            {it[f.key] >= f.options!.length && <SelectItem value={String(it[f.key])}>{`${it[f.key]} (unknown)`}</SelectItem>}
+            {f.options!.map((o, i) => <SelectItem key={i} value={String(f.values?.[i] ?? i)}>{o}</SelectItem>)}
+            {!(f.values ?? f.options!.map((_, i) => i)).includes(it[f.key]) && <SelectItem value={String(it[f.key])}>{`${it[f.key]} (unknown)`}</SelectItem>}
           </SelectContent>
         </Select>
       );

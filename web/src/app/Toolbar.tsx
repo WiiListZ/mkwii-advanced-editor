@@ -1,6 +1,6 @@
 import * as React from "react";
 import {
-  ArrowDownToLine, Box, BrickWall, ChevronDown, CircleHelp, Flag, Layers, Magnet, Map, Maximize2, Mountain, Move, Pause, Play, Plus,
+  ArrowDownToLine, Box, BrickWall, CarFront, ChevronDown, CircleHelp, Flag, Layers, Magnet, Map, Maximize2, Mountain, Move, Pause, Play, Plus,
   Redo2, RotateCw, Save, Scale3d, ScanSearch, Settings, Undo2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -149,6 +149,7 @@ export function Toolbar() {
         </Hint>
         <Hint {...tip("top")}><Button variant="ghost" size="icon" className="size-7 text-muted-foreground hover:text-foreground" onClick={() => vp?.topView()}><ScanSearch /></Button></Hint>
         <Hint {...tip("frame")}><Button variant="ghost" size="icon" className="size-7 text-muted-foreground hover:text-foreground" onClick={() => vp?.frameAll()}><Maximize2 /></Button></Hint>
+        <Hint {...tip("drive")}><Button variant="ghost" size="icon" aria-label="Drive preview" className="size-7 text-muted-foreground hover:text-foreground" onClick={() => ed.cmd("drivePreview")}><CarFront /></Button></Hint>
       </Cluster>}
 
       <Separator orientation="vertical" className="h-6" />

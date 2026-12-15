@@ -57,10 +57,10 @@ try {
   await clickText(`${row} button`, "Replace");
   check(!await page.$eval('[role="menu"]', (el) => el.textContent?.includes("Rename")), "Replace no longer contains Rename");
   await clickText('[role="menuitem"]', "Create a new track…");
-  await page.waitForFunction(() => document.body.textContent?.includes("Three steps: draw the shape"));
+  await page.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
   await page.evaluate(() => { (window as any).app.doc.dirty = true; });
   await clickText('[role="dialog"] button', "Cancel");
-  await page.waitForFunction(() => !document.body.textContent?.includes("Three steps: draw the shape"));
+  await page.waitForFunction(() => !document.querySelector("[data-track-generator]"));
   check(saves === 0 && !existsSync(generated), "cancelling the generator does not save the previously open document");
   check(!await page.$eval(row, (el) => el.textContent?.includes("from file")), "cancelling leaves the selected slot unchanged");
   check(await page.evaluate(() => (window as any).app.doc.dirty), "cancelling keeps the existing document's unsaved changes");
@@ -69,7 +69,7 @@ try {
   await page.evaluate(() => { (window as any).__oldTrack = (window as any).app.doc.kmp; });
   await clickText(`${row} button`, "Replace");
   await clickText('[role="menuitem"]', "Create a new track…");
-  await page.waitForFunction(() => document.body.textContent?.includes("Three steps: draw the shape"));
+  await page.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
   await clickText('[role="dialog"] button', "Generate track");
   await page.waitForFunction(() => document.body.textContent?.includes("Track generation failed"));
   check(saves === 0 && !existsSync(generated) && await page.evaluate(() => (window as any).app.doc.kmp === (window as any).__oldTrack), "conversion failure preserves the existing document and saves no incomplete archive");
@@ -78,7 +78,7 @@ try {
   failModels = false;
   await clickText(`${row} button`, "Replace");
   await clickText('[role="menuitem"]', "Create a new track…");
-  await page.waitForFunction(() => document.body.textContent?.includes("Three steps: draw the shape"));
+  await page.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
   await clickText('[role="dialog"] button', "Generate track");
   await page.waitForFunction(() => document.querySelector('[data-slot="farm_course"]')?.textContent?.includes("New Mushroom Cup - Track 2") && document.querySelector('[data-slot="farm_course"]')?.textContent?.includes("ready to use"), { timeout: 60000 });
   check(saves === 0 && existsSync(generated), "the new track is assigned directly to its cup position without a Save as dialog");

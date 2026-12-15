@@ -75,7 +75,10 @@ try {
   await page.waitForSelector('textarea[aria-label="Object documentation JSON"]');
   const json = JSON.parse(await raw());
   check(json.objects.itembox.label === "Item Box" && json.objects.itembox.settings["2"].options["1"] === "Banana (edited)", "edits in the form are in the raw JSON");
-  check((await status()).startsWith("Valid: 43 objects."), "and still valid");
+  // As many objects as the documentation has (it grows with each release), and one more once added.
+  const documented = Object.keys(json.objects).length;
+  const valid = async (objects: number) => new RegExp(`^Valid: ${objects} objects[.,]`).test(await status());
+  check(await valid(documented), "and still valid");
   // Coloured, and where it is not valid is marked.
   check(await page.$$eval("[data-json-colours] span", (spans) => spans.length > 1000), "the raw JSON is coloured");
   await page.focus('textarea[aria-label="Object documentation JSON"]');
@@ -99,14 +102,14 @@ try {
   await page.keyboard.press("Enter");
   check(await page.$eval('[data-doc-object]', (e) => e.getAttribute("data-doc-object")) === "MyObject", "an added object is the one shown");
   check(await page.$$eval('[data-doc-setting]', (cards) => cards.length) === 8, "new objects also show all eight slots");
-  check((await status()).startsWith("Valid: 44 objects."), "untouched empty slots do not invalidate the documentation");
+  check(await valid(documented + 1), "untouched empty slots do not invalidate the documentation");
   await page.type('[data-doc-setting="3"] textarea[aria-label="Description"]', "Movement speed");
   check((await status()).includes("MyObject.settings.3.label"), "a setting without a name is not valid");
   await page.type('[data-doc-setting="3"] input[aria-label="Name"]', "Speed");
-  check((await status()).startsWith("Valid: 44 objects."), "named, it is");
+  check(await valid(documented + 1), "named, it is");
   await page.click('button[aria-label="Clear setting 3"]');
   check(await page.$eval('[data-doc-setting="3"] input[aria-label="Name"]', (e: any) => e.value) === "", "clearing documentation leaves the empty slot visible");
-  check((await status()).startsWith("Valid: 44 objects."), "cleared slots leave valid documentation");
+  check(await valid(documented + 1), "cleared slots leave valid documentation");
   await page.type('[data-doc-setting="3"] input[aria-label="Name"]', "Speed");
   // Saved: it is the documentation in use.
   await page.keyboard.down("Control"); await page.keyboard.press("s"); await page.keyboard.up("Control");

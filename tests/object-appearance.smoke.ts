@@ -87,6 +87,11 @@ try {
     const app = (window as any).app;
     app.stopTool();
     (window as any).__changedObject = null;
+  });
+  // The picker closed above is still on screen for its exit animation: wait for it to go, or its items are found instead.
+  await page.waitForFunction(() => !document.querySelector('[data-state="closed"][role="dialog"]'));
+  await page.evaluate(() => {
+    const app = (window as any).app;
     void app.pickObject(0x65, "change").then((id: number | null) => { (window as any).__changedObject = id; });
   });
   await page.waitForSelector('[role="dialog"] [cmdk-item]');

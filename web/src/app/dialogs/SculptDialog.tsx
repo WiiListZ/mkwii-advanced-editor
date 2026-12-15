@@ -1,5 +1,5 @@
 // Beta: shape the track model's terrain with a brush. The model is drawn plain, so that the shape is
-// what shows. Nothing reaches the track until Apply; collision can follow the same strokes.
+// what shows. Nothing reaches the track until Apply, which asks whether its collision should follow.
 
 import * as React from "react";
 import * as THREE from "three";
@@ -8,8 +8,7 @@ import { Redo2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { readSculptModel, sculptCollision, sculptPositions, writeSculptModel } from "../../../js/editor/model-sculpt.js";
-import { buildKCL, parseKCL } from "../../../js/formats/kcl.js";
+import { readSculptModel, sculptPositions, writeSculptModel } from "../../../js/editor/model-sculpt.js";
 import { findFile } from "../../../js/formats/u8.js";
 import { dialogs } from "../dialogs-store";
 import { useHistoryKeys } from "../edit-history";
@@ -24,21 +23,19 @@ export function SculptDialog({ close }: { close: (value: any) => void }) {
   const [mode, setMode] = React.useState<Mode>("raise");
   const [radius, setRadius] = React.useState(3000);
   const [strength, setStrength] = React.useState(40);
-  const [withCollision, setWithCollision] = React.useState(true);
+  const [busy, setBusy] = React.useState(false);
   const [dirty, setDirty] = React.useState(false);
   const [, repaint] = React.useReducer((n) => n + 1, 0);
   const host = React.useRef<HTMLDivElement>(null);
   const state = React.useRef<any>(null);
-  const settings = React.useRef({ mode, radius, strength, withCollision });
-  settings.current = { mode, radius, strength, withCollision };
+  const settings = React.useRef({ mode, radius, strength });
+  settings.current = { mode, radius, strength };
   const past = React.useRef<any[]>([]), future = React.useRef<any[]>([]);
 
-  const sculpt = React.useMemo(() => { try { return node ? readSculptModel(node.data) : null; } catch { return null; } }, []);
-  const collision = React.useMemo(() => editor.doc.kcl ? editor.doc.kcl.verts.slice() : null, []);
-  const snapshot = () => ({ arrays: [...sculpt.arrays].map(([id, a]: any) => [id, a.positions.slice()]), collision: collision?.slice() || null });
+  const sculpt = React.useMemo(() => { try { const read = node ? readSculptModel(node.data) : null; return read?.corners.length ? read : null; } catch { return null; } }, []);
+  const snapshot = () => ({ arrays: [...sculpt.arrays].map(([id, a]: any) => [id, a.positions.slice()]) });
   const restore = (step: any) => {
     for (const [id, positions] of step.arrays) sculpt.arrays.get(id).positions.set(positions);
-    if (collision && step.collision) collision.set(step.collision);
     state.current?.refresh(true);
   };
   const undo = () => { const step = past.current.pop(); if (!step) return; future.current.push(snapshot()); restore(step); setDirty(past.current.length > 0); repaint(); };
@@ -112,12 +109,11 @@ export function SculptDialog({ close }: { close: (value: any) => void }) {
     };
     let stroke: { height: number; pending: any } | null = null;
     const dab = (point: THREE.Vector3) => {
-      const { mode: brush, radius: size, strength: force, withCollision: follow } = settings.current;
+      const { mode: brush, radius: size, strength: force } = settings.current;
       const target = [point.x, brush === "flatten" ? stroke!.height : point.y, point.z];
       const options = { mode: brush, radius: size, strength: force };
       let moved = 0;
       for (const array of sculpt.arrays.values()) moved += sculptPositions(array.positions, target, options);
-      if (follow && collision) sculptCollision(collision, target, options);
       if (moved) { if (stroke?.pending) { past.current = [...past.current.slice(-(MAX_HISTORY - 1)), stroke.pending]; future.current = []; stroke.pending = null; setDirty(true); repaint(); } refresh(false); }
     };
     const down = (e: PointerEvent) => {
@@ -150,16 +146,17 @@ export function SculptDialog({ close }: { close: (value: any) => void }) {
   }, []);
 
   const apply = async () => {
-    if (!dirty || !node) return;
+    if (!dirty || !node || busy) return;
+    setBusy(true);
     try {
       const next = writeSculptModel(node.data, sculpt);
-      // Validate before anything changes: a collision that cannot be built leaves the track as it was.
-      const kcl = withCollision && collision ? parseKCL(buildKCL(collision, editor.doc.kcl.flags)) : null;
-      editor.doc.changeArchiveFile("Sculpt the track model", "course_model.brres", next);
-      if (kcl) editor.doc.change("Sculpt the collision", () => { editor.doc.setKCL(kcl, true); }, { structural: false });
-      toast.success("Track model sculpted", { description: "Save the SZS to keep it." });
+      const answer = await editor.askCollisionToo(node.data, next);
+      if (answer === null) return;
+      editor.applyTrackModel("Sculpt the track model", next, answer.kcl);
+      toast.success(answer.kcl ? "Track model and collision sculpted" : "Track model sculpted", { description: `${answer.note ? `${answer.note} ` : ""}Save the SZS to keep it.` });
       close(true);
     } catch (e: any) { toast.error("Could not apply the sculpting", { description: e.message }); }
+    finally { setBusy(false); }
   };
   const leave = async () => {
     if (dirty && !await dialogs.confirm({ title: "Discard the sculpting?", description: "These changes have not been applied to the track.", confirmLabel: "Discard", destructive: true })) return;
@@ -180,17 +177,14 @@ export function SculptDialog({ close }: { close: (value: any) => void }) {
       <label className="flex items-center gap-1.5 px-2 text-[11px] text-muted-foreground">Strength<input type="range" aria-label="Brush strength" min={5} max={200} step={5} value={strength} onChange={(e) => setStrength(Number(e.target.value))} className="w-24" /></label>
       <Button size="icon-sm" variant="ghost" disabled={!past.current.length} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 /></Button>
       <Button size="icon-sm" variant="ghost" disabled={!future.current.length} onClick={redo} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 /></Button>
-      <label className="ml-auto flex cursor-pointer items-center gap-1.5 px-1 text-[11px] text-muted-foreground" title="Karts drive on the collision, not on the model: without this they would drive on the old ground">
-        <input type="checkbox" checked={withCollision} disabled={!collision} onChange={(e) => setWithCollision(e.target.checked)} aria-label="Also move the collision" /> Also move the collision
-      </label>
     </div>
     <div ref={host} className="relative min-h-0 flex-1 bg-[#11151c]" data-sculpt>
-      {!sculpt && <p className="p-3 text-xs text-muted-foreground">This track has no course_model.brres to sculpt.</p>}
+      {!sculpt && <p className="p-3 text-xs text-muted-foreground" data-sculpt-empty>{node ? "This track's model cannot be sculpted: all of its parts move with a bone. Coconut Mall and Koopa Cape, among others, are made this way." : "This track has no course_model.brres to sculpt."}</p>}
     </div>
     <div className="flex shrink-0 items-center justify-end gap-2">
-      <span className="mr-auto text-[11px] text-muted-foreground">{sculpt?.skipped ? `${sculpt.skipped} part${sculpt.skipped === 1 ? " moves" : "s move"} with a bone and cannot be sculpted. ` : ""}Heights only: this cannot make overhangs.</span>
+      <span className="mr-auto text-[11px] text-muted-foreground">{sculpt?.skipped ? `${sculpt.skipped} part${sculpt.skipped === 1 ? " moves" : "s move"} with a bone and cannot be sculpted. ` : ""}Heights only: this cannot make overhangs. Apply asks whether to move the collision too.</span>
       <Button variant="ghost" onClick={leave}>Cancel</Button>
-      <Button disabled={!dirty} onClick={apply}>Apply</Button>
+      <Button disabled={!dirty || busy} onClick={apply}>Apply</Button>
     </div>
   </div>;
 }

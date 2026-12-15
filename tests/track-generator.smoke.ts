@@ -31,6 +31,9 @@ try {
     ? void r.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ path: imagePath }) }) : void r.continue());
   await page.goto(`http://127.0.0.1:${port}/?t=generator-ui`, { waitUntil: "networkidle0" });
   await page.evaluate(() => { void (window as any).app.cmd("newTrack"); });
+  // The style is chosen in the textures step; the drawing stays above every step.
+  await page.waitForSelector('[data-testid="generator-canvas"]');
+  await page.click('[role="tab"][id$="-trigger-textures"]');
   await page.waitForSelector('[aria-label="Track style"]');
   await page.waitForSelector(`[aria-label="Road texture preview"][data-texture-source="${process.env.MKWII_PREVIEW_GAME ? "game" : "editor"}"]`);
   if (process.env.MKWII_PREVIEW_GAME) await page.screenshot({ path: ".cache/generator-game-texture-previews.png" });
@@ -40,7 +43,7 @@ try {
   await page.waitForFunction(() => document.querySelector('[aria-label="Track style"]')?.textContent?.includes("Snow"));
   check(true, "the style can be selected before drawing");
   // Draw a closed loop using the actual pointer tool, then keep its control points.
-  await page.evaluate(() => { ([...document.querySelectorAll('[role="toolbar"] button')].find((e) => e.textContent?.includes("Draw by hand")) as HTMLElement).click(); });
+  await page.click('[role="toolbar"] [aria-label="Draw by hand"]');
   const rect = await (await page.$('[data-testid="generator-canvas"]'))!.boundingBox();
   if (!rect) throw Error("Drawing canvas unavailable");
   await page.mouse.move(rect.x + rect.width * .8, rect.y + rect.height / 2); await page.mouse.down();
@@ -53,6 +56,7 @@ try {
   if (!drawing) throw Error("Drawing canvas unavailable");
   const px = drawing.x + drawing.width / 2, top = drawing.y + drawing.height * 70 / 430, bottom = drawing.y + drawing.height * 360 / 430;
   await page.mouse.click(px, top); await page.mouse.click(px, bottom);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
   await page.waitForFunction(() => document.body.textContent?.includes("2 manually placed boost panels"));
   await page.mouse.click(px, top, { button: "right" });
   await page.waitForFunction(() => document.body.textContent?.includes("1 manually placed boost panels"));

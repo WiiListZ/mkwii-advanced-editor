@@ -57,6 +57,8 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("Moo Moo Meadows · normal"));
   // Real mouse clicks (menus open on pointer down).
   const click = async (text: string, selector = "button", exact = false) => {
+    // A dialog that is closing keeps the one under it unclickable for its exit animation.
+    await page.waitForFunction(() => !document.querySelector('[data-state="closed"][role="dialog"], [data-state="closed"][role="alertdialog"]'));
     const handle = await page.evaluateHandle((t, s, e) => [...document.querySelectorAll<HTMLElement>(s)].find((x) => (e ? x.textContent?.trim() === t : x.textContent?.trim().startsWith(t))) || null, text, selector, exact);
     const element = handle.asElement();
     if (!element) throw new Error("Missing " + text);
@@ -113,7 +115,8 @@ try {
   const trackRow = await page.$('[data-music-track="3"]');
   const trackPlay = await (trackRow as any).$("button");
   await trackPlay.click(); await wait(400); await trackPlay.click();
-  if (await page.$$eval('button[aria-label^="Seek and play track"]', (buttons) => buttons.length) !== 4) throw new Error("Per-track waveforms missing");
+  // The main track has the music's waveform above; each added track (2 to 4) has its own.
+  if (await page.$$eval('button[aria-label^="Seek and play track"]', (buttons) => buttons.length) !== 3) throw new Error("Per-track waveforms missing");
   await (await page.$('button[aria-label="Seek and play track 3"]'))!.click();
   await page.waitForFunction(() => document.querySelector('[data-music-track="3"]')?.textContent?.includes("Stop"));
   await trackPlay.click();

@@ -46,14 +46,14 @@ try {
   };
   const confirmation = async () => {
     await clickText('[role="dialog"] button', "Apply changes…");
-    await page.waitForSelector('[role="dialog"] [role="checkbox"]');
-    check(await page.$eval('[role="dialog"] [role="checkbox"]', (el) => el.getAttribute("aria-checked") === "true"), "Apply always offers a checked backup checkbox");
+    await page.waitForSelector('[role="dialog"] [data-backup-checkbox]');
+    check(await page.$eval('[role="dialog"] [data-backup-checkbox]', (el) => el.getAttribute("aria-checked") === "true"), "Apply always offers a checked backup checkbox");
   };
   const apply = async (backup: boolean) => {
     await confirmation();
-    if (!backup) await page.click('[role="dialog"] [role="checkbox"]');
+    if (!backup) await page.click('[role="dialog"] [data-backup-checkbox]');
     await clickText('[role="dialog"] button', backup ? "Back up and apply" : "Apply without backup");
-    await page.waitForSelector('[role="dialog"] [role="checkbox"]', { hidden: true });
+    await page.waitForSelector('[role="dialog"] [data-backup-checkbox]', { hidden: true });
     await page.waitForFunction(() => [...document.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.trim() === "Apply changes…" && b.disabled));
     await page.evaluate(() => (window as any).app.settingsSave);
   };
@@ -69,9 +69,9 @@ try {
   await choose("farm_course", "Mario Circuit");
   await confirmation();
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
-  await page.click('[role="dialog"] [role="checkbox"]');
+  await page.click('[role="dialog"] [data-backup-checkbox]');
   await clickText('[role="dialog"] button', "Cancel");
-  await page.waitForSelector('[role="dialog"] [role="checkbox"]', { hidden: true });
+  await page.waitForSelector('[role="dialog"] [data-backup-checkbox]', { hidden: true });
   check(written("n_Farm", "n_Farm") && (await listSnapshots(temp)).length === 0, "cancelling the confirmation writes no music or backups");
   await apply(false);
   check(written("n_Farm", "n_Circuit32"), "Apply writes both normal and final-lap music");
@@ -85,9 +85,20 @@ try {
   await openCups();
   check(await shown("farm_course", "n_Circuit32"), "restarting the editor restores the music display");
   await page.evaluate(() => (window as any).app.setSetting("keepBackups", false));
+  // A track's music is its original: Moo Moo Meadows' was overwritten without a .bak, so there is none
+  // to copy, and Apply says so instead of claiming the files already match.
   await choose("kinoko_course", "Moo Moo Meadows");
+  await confirmation();
+  await clickText('[role="dialog"] button', "Back up and apply");
+  await page.waitForFunction(() => document.body.textContent?.includes("Nothing was written") && document.body.textContent?.includes("No .bak copy of n_Farm"), { timeout: 30000 });
+  check(written("n_Kinoko", "n_Kinoko") && (await listSnapshots(temp)).length === 0, "an original music without its .bak is not copied, and Apply says why");
+  // The confirmation's exit animation (140 ms) keeps the window under it from taking clicks.
+  await page.waitForFunction(() => !(window as any).app.busy && !document.querySelector('[data-state="closed"][role="dialog"], [data-state="closed"][role="alertdialog"]'));
+  await clickText('[role="dialog"] button', "Discard");
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLButtonElement>("button")].some((b) => b.textContent?.trim() === "Apply changes…" && b.disabled));
+  await choose("kinoko_course", "Mario Circuit");
   await apply(true);
-  check(written("n_Kinoko", "n_Circuit32") && await shown("kinoko_course", "n_Circuit32") && await shown("farm_course", "n_Circuit32"), "subsequent changes copy the current music and preserve applied choices");
+  check(written("n_Kinoko", "n_Circuit32") && await shown("kinoko_course", "n_Circuit32") && await shown("farm_course", "n_Circuit32"), "subsequent changes copy the chosen music and preserve applied choices");
   check((await listSnapshots(temp)).length === 1 && !existsSync(join(sound, "n_Kinoko_n.brstm.bak")), "checking backup creates a snapshot with global backups off");
   await choose("farm_course", "Coconut Mall");
   await apply(true);

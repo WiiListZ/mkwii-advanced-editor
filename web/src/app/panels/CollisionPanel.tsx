@@ -246,6 +246,7 @@ export function CollisionPanel() {
 
         <SelectionCard editing={editing} />
 
+        <CollisionHighlight />
         <CollisionList counts={counts} />
 
         <CollisionSection icon={Eye} title="View settings" description="Opacity and triangle edges">
@@ -439,6 +440,59 @@ function SelectionCard({ editing }: { editing: boolean }) {
 
 // The collision as the Track tab lists the track: by surface type, then variant, then pieces of joined
 // triangles. A click selects (Ctrl: toggle, Shift: add), a double click also shows them; + adds.
+const HIGHLIGHT_MODES: [string, string, string][] = [
+  ["none", "None", ""],
+  ["trickable", "Trickable road", "Triangles with the trickable bit: a kart leaving them in the air can do a trick."],
+  ["horizontalWalls", "Horizontal walls", "Walls lying almost flat. A kart driving onto one is pushed back as by a wall: usually a mistake."],
+  ["barrelRoll", "Barrel-roll walls", "Walls with the soft-wall bit: bikes do not barrel-roll when they hit them."],
+  ["slopedWalls", "Sloped walls", "Walls that face partly upwards. Karts can be thrown when they land on one."],
+  ["custom", "Custom flag", "Triangles whose flag matches the values chosen below. Any left at Any is not compared."],
+  ["triangles", "Triangle numbers", "Triangles by their number in the file, from the first to the last given."],
+];
+
+// Lorenzi's KMP Editor's collision highlight: picks out triangles by a rule, in yellow, over the rest dimmed.
+function CollisionHighlight() {
+  const ed = useEditor("kcl", "ui", "settings");
+  const vp = ed.viewport, hl = vp.kclHighlight;
+  const [, bump] = React.useReducer((x) => x + 1, 0);
+  React.useEffect(() => { vp.addEventListener("kclhighlight", bump); return () => vp.removeEventListener("kclhighlight", bump); }, [vp]);
+  const set = (change: any) => {
+    vp.setKCLHighlight({ ...hl, ...change });
+    if (ed.settings.displayMode === "visual") ed.setSetting("displayMode", "both");
+  };
+  const any = (value: number, onValue: (v: number) => void, options: [number, string][], label: string) => (
+    <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">{label}
+      <SelectBox aria-label={`Highlight ${label}`} className="h-7 w-full rounded-md border bg-background px-1.5 text-xs text-foreground" value={String(value)} onChange={(e) => onValue(Number(e.target.value))}>
+        <option value="-1">Any</option>
+        {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </SelectBox>
+    </label>
+  );
+  const range = (n: number) => Array.from({ length: n }, (_, i) => [i, String(i)] as [number, string]);
+  const mode = HIGHLIGHT_MODES.find((m) => m[0] === hl.mode) || HIGHLIGHT_MODES[0];
+  return <div className="mt-3 flex shrink-0 flex-col gap-2 rounded-lg border px-3 py-2" data-collision-highlight>
+    <div className="flex items-center gap-2">
+      <span className="flex-1 text-xs font-semibold">Highlight</span>
+      <SelectBox aria-label="Collision highlight" className="h-7 w-44 rounded-md border bg-background px-1.5 text-xs" value={hl.mode} onChange={(e) => set({ mode: e.target.value })}>
+        {HIGHLIGHT_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </SelectBox>
+    </div>
+    {mode[2] && <p className="m-0 text-[11px] leading-snug text-muted-foreground">{mode[2]}</p>}
+    {hl.mode === "custom" && <div className="grid grid-cols-2 gap-2">
+      {any(hl.type, (v) => set({ type: v }), (KCL_TYPES as any[]).map((t) => [t.id, `${hex(t.id, 2)} ${t.name}`]), "Type")}
+      {any(hl.variant, (v) => set({ variant: v }), range(8), "Variant")}
+      {any(hl.light, (v) => set({ light: v }), range(8), "Light (BLIGHT)")}
+      {any(hl.depth, (v) => set({ depth: v }), range(4), "Wheel depth")}
+      {any(hl.effect, (v) => set({ effect: v }), [[0, "0 none"], [1, "1 trickable"], [2, "2 not drivable"], [3, "3 trickable, not drivable"], [4, "4 soft wall"], [5, "5 soft wall, trickable"], [6, "6 soft wall, not drivable"], [7, "7 all three"]], "Collision effect")}
+    </div>}
+    {hl.mode === "triangles" && <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+      From <NumberField aria-label="First triangle" className="h-7 w-24 text-xs" min={0} max={Math.max(0, (ed.doc.kcl?.count ?? 1) - 1)} step={1} integer commit value={Math.max(0, hl.min)} onValue={(v) => set({ min: v, max: Math.max(v, hl.max) })} />
+      to <NumberField aria-label="Last triangle" className="h-7 w-24 text-xs" min={0} max={Math.max(0, (ed.doc.kcl?.count ?? 1) - 1)} step={1} integer commit value={Math.max(0, hl.max)} onValue={(v) => set({ max: v, min: hl.min < 0 ? v : Math.min(v, hl.min) })} />
+    </div>}
+    {hl.mode !== "none" && <p className="m-0 text-[11px] text-muted-foreground" data-highlight-count>{vp.kclHighlightCount.toLocaleString()} shown triangle{vp.kclHighlightCount === 1 ? "" : "s"} match. Hidden kinds are not counted.</p>}
+  </div>;
+}
+
 function CollisionList({ counts }: { counts: number[] }) {
   const ed = useEditor("kcl", "ui", "doc", "settings");
   const kcl = ed.doc.kcl, vp = ed.viewport;

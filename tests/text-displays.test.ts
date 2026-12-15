@@ -77,7 +77,7 @@ test("names that mods add under their own IDs open on the cup and course selecti
     texture: () => null, place: () => ({ x: 0, y: 0, scale: 1 }),
     drawControl: (_ctx: any, _folder: string, ctrl: string, variant: string, opts: any = {}) => { if (opts.text) seen.push({ ctrl, variant, text: opts.text }); },
   };
-  const ctx: any = { canvas: { width: 608, height: 456 }, fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }) };
+  const ctx: any = { canvas: { width: 608, height: 456 }, fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
   const lookup = (_file: string, id: number) => id >= 0x6800 ? `Mod ${id.toString(16)}` : `Original ${id.toString(16)}`;
   drawDisplay(assets, ctx, "courseSelect", { file: "Common", id: 0x702b, text: "Edited track", lookup });
   const course = (row: number) => seen.find((s) => s.ctrl === "CourseSelectCourse" && s.variant === `Button${row}`)?.text.text;
@@ -122,7 +122,7 @@ test("every manually chosen screen previews the edited text instead of a differe
       if (opts.text) seen.push({ ctrl, variant, text: opts.text });
     },
   };
-  const ctx: any = { canvas: { width: 608, height: 456 }, fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }) };
+  const ctx: any = { canvas: { width: 608, height: 456 }, fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
   const text = setFontSizePercent("Edited Luigi Circuit", 80);
   const lookup = (_file: string, id: number) => `Original ${id.toString(16)}`;
   for (const display of Object.keys(DISPLAYS)) {
@@ -145,7 +145,7 @@ test("automatic title, vehicle-stat and arena-alias bindings replace the correct
     texture: () => null, place: () => ({ x: 0, y: 0, scale: 1 }),
     drawControl: (_ctx: any, _folder: string, ctrl: string, variant: string, opts: any = {}) => seen.push({ ctrl, variant, ...opts }),
   };
-  const ctx: any = { canvas: { width: 608, height: 456 }, fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }) };
+  const ctx: any = { canvas: { width: 608, height: 456 }, fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
   const lookup = (_file: string, id: number) => `Original ${id.toString(16)}`;
   drawDisplay(assets, ctx, "characterSelect", { file: "Menu", id: 0xd4a, text: "Edited title", lookup });
   expect(seen.find((s) => s.ctrl === "MenuObiTitleText")?.text.text).toBe("Edited title");
@@ -415,7 +415,7 @@ test("messageWindow omits unset button icon tags while Back button keeps its B i
   };
   const fakeCtx: any = {
     canvas: { width: 608, height: 456 },
-    fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }),
+    fillRect() {}, createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }),
   };
   const lookup = (_f: string, id: number) => (id === 0x7d1 ? "←{1A:080200170000}Indietro" : "");
 

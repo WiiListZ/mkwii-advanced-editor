@@ -10,14 +10,16 @@ export function smoothRoadGrades(samples, params, clearancePairs = []) {
   const run = Float64Array.from(samples, (s, i) => Math.max(1, Math.hypot(samples[(i + 1) % n][0] - s[0], samples[(i + 1) % n][2] - s[2])));
   const clearance = params.wallHeight + 800;
   const pairs = clearancePairs.map(([i, j]) => y[i] > y[j] ? [i, j] : [j, i]);
-  // Gentle by default: at most a 20% grade (about 11 degrees).
-  const curvature = .00004, maxSlope = .2;
+  // Gentle by default: at most a 20% grade (about 11 degrees). A sample may ask for its own
+  // steepest grade (samples[i][5], from its control points): the change of grade allowed grows and
+  // shrinks with it, so a steep ramp can be short and a gentle one stays smooth.
+  const curvature = .00004, grade = Float64Array.from(samples, (s) => s[5] > 0 ? s[5] : .2);
   for (let pass = 0; pass < 12000; pass++) {
     let largest = 0;
     for (let k = 0; k < n; k++) {
       const i = pass & 1 ? k : n - 1 - k, a = (i + n - 1) % n, b = (i + 1) % n;
       const ca = 1 / run[a], cb = 1 / run[i], ci = -ca - cb;
-      const limit = curvature * (run[a] + run[i]) / 2;
+      const limit = curvature * (grade[i] / .2) * (run[a] + run[i]) / 2;
       const value = y[a] * ca + y[i] * ci + y[b] * cb;
       const error = value > limit ? value - limit : value < -limit ? value + limit : 0;
       if (error) {
@@ -30,8 +32,8 @@ export function smoothRoadGrades(samples, params, clearancePairs = []) {
           largest = Math.max(largest, Math.abs(error) / -ci);
         }
       }
-      const grade = y[b] - y[i], slopeLimit = maxSlope * run[i];
-      const excess = grade > slopeLimit ? grade - slopeLimit : grade < -slopeLimit ? grade + slopeLimit : 0;
+      const rise = y[b] - y[i], slopeLimit = (grade[i] + grade[b]) / 2 * run[i];
+      const excess = rise > slopeLimit ? rise - slopeLimit : rise < -slopeLimit ? rise + slopeLimit : 0;
       if (excess) {
         const weight = 2 - fixed[i] - fixed[b];
         if (weight) {

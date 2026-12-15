@@ -46,6 +46,10 @@ export const dialogs = {
       emit();
     }, EXIT_MS);
   },
+  // A question with two ways to go on: "confirm", "other" or null (cancelled).
+  choose(opts: ConfirmOptions & { otherLabel: string }): Promise<"confirm" | "other" | null> {
+    return dialogs.open("confirm", opts).then((v) => v === "other" ? "other" : v ? "confirm" : null);
+  },
   confirm(opts: ConfirmOptions): Promise<boolean> {
     return dialogs.open("confirm", opts).then((v) => !!v);
   },

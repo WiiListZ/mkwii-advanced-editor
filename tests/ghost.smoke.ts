@@ -219,6 +219,31 @@ try {
     return { held: ids.size, drawn, others };
   });
   if (!boxes.held || boxes.drawn || !boxes.others) throw new Error(`Item boxes in the preview: ${JSON.stringify(boxes)}`);
+  // Nor anything else the game does not draw: the checks of the drive preview, on this one.
+  const unseen = await preview3D.evaluate(() => {
+    const app = (window as any).app, vp = app.viewport;
+    const drawn = new Set<string>();
+    vp.kmpGroup.traverse((node: any) => { if (node.userData?.key !== undefined) drawn.add(String(node.userData.key)); });
+    const stray = app.doc.kmp.GOBJ.filter((o: any) => drawn.has(String(o.uid)) && vp.hideObject(o, "")).map((o: any) => o.objectId);
+    return { sound: vp.hideObject({ objectId: 0x05, presence: 63 }, ""), stray, mode: vp.modelMode, overlays: [vp.overlayGroup, vp.geometryOverlay, vp.collisionToolOverlay].some((g: any) => g?.visible) };
+  });
+  if (!unseen.sound || unseen.stray.length || unseen.mode !== "real" || unseen.overlays) throw new Error(`Things the game does not draw in the ghost preview: ${JSON.stringify(unseen)}`);
+  console.log("ok  the ghost preview shows only what the game draws");
+  // A click on the timeline while it plays jumps there and it plays on; hovering reads the race's time.
+  const bar3D = (await (await preview3D.$("[data-ghost-timeline]"))!.boundingBox())!;
+  const total3D = inputFrames(before.inputs.face);
+  if (await playing3D() !== "true") await preview3D.click('[aria-label="Play"]');
+  await preview3D.mouse.click(bar3D.x + bar3D.width * .6, bar3D.y + bar3D.height / 2);
+  const jumped = await frame3D();
+  if (jumped < total3D * .58 || jumped > total3D * .75) throw new Error(`The click at 60% landed on frame ${jumped} of ${total3D}`);
+  await preview3D.waitForFunction((from) => Number(document.querySelector<HTMLElement>("[data-ghost-preview]")!.dataset.frame) > from, { timeout: 30000 }, jumped);
+  if (await playing3D() !== "true") throw new Error("The click on the timeline stopped the preview");
+  await preview3D.click('[aria-label="Pause"]');
+  await preview3D.mouse.move(bar3D.x + bar3D.width * .4, bar3D.y + bar3D.height / 2);
+  const read = await preview3D.evaluate(() => ({ hover: document.querySelector("[data-ghost-hover]")?.textContent?.trim(), laps: document.querySelectorAll("[data-ghost-lap]").length }));
+  if (!/^Lap \d · \d:\d\d\.\d$/.test(read.hover || "") || read.laps !== before.laps) throw new Error(`The timeline's time and laps: ${JSON.stringify(read)}`);
+  if (shot) await preview3D.screenshot({ path: `${shot}-3d-timeline.png` });
+  console.log("ok  the ghost's timeline jumps while playing, with laps and time");
   // A mushroom: the item button, in this ghost's inputs, gives its boost, flames and count.
   const boosted = await preview3D.evaluate(() => {
     const state = (window as any).app.ghostView, frame = state.drive.boost.findIndex((b: number) => b === 1);

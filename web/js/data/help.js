@@ -140,7 +140,7 @@ export const AREA_TYPE_HELP = [
 // Per-field explanations shown under each inspector field.
 export const FIELD_HELP = {
   common: {
-    pos: 'Position in the world (X = east/west, Y = height, Z = north/south). Drag the X/Y/Z labels to change it, or use the arrows in the 3D view.',
+    pos: 'Position in the world (X = east/west, Y = height, Z = north/south). Drag the X/Y/Z labels to change it, click or hold the small arrows beside each value (or hold them and move the mouse up or down), or use the arrows in the 3D view.',
     rot: 'Rotation in degrees around X, Y and Z. For most things only Y (the facing direction) matters.',
     scale: 'Size multiplier on each axis (1 = normal size).',
   },
@@ -288,6 +288,7 @@ export const TOOL_HELP = {
   anim: ['Animations', 'Play the game\'s animations: moving objects, waving flags, flowing water, spinning item boxes.'],
   top: ['Top view', 'Look at the track from above.', 'T'],
   frame: ['Frame track', 'Zoom out to see the whole track.', 'Home'],
+  drive: ['Drive preview', 'A kart at its real size drives the enemy route at about race speed, so you can see how wide the road is and how big everything is for the player. Esc goes back to editing.', ''],
   save: ['Save', 'Save the track. When backups are enabled, the first save keeps a .bak copy of the original.', 'Ctrl+S'],
   help: ['Help', 'Guide, explanations of every element and all keyboard shortcuts.', 'F1'],
 };
@@ -306,6 +307,7 @@ export const SETTINGS_HELP = {
   areaOutlinesThroughWalls: { label: 'Area outlines through walls', help: 'Draws faint AREA perimeters even behind buildings and terrain. Off by default: only perimeter segments directly visible to the camera are drawn.' },
   offerCopyUpdates: { label: 'Offer to update other copies', help: 'When saving in Characters and models, look for the other copies of the model the game keeps (the same character with other vehicles and in split screen, the split-screen version of a track, other tracks) and offer to update them too. Turn off to change each archive on its own, for example a different look for every vehicle.' },
   confirmModelDrop: { label: 'Ask before importing dropped 3D models', help: 'Shows a confirmation when 3D models (OBJ, FBX, glTF, GLB, DAE, STL, PLY) are dropped on the window before adding them to the track model.' },
+  askModelScale: { label: 'Ask the size after importing a 3D model', help: 'After an import, tells how big the model is in units and karts and offers to scale it (×10, ×100…). The size can also be changed later with Scale in the Inspector.' },
   showDescriptions: { label: 'Field explanations', help: 'Shows a short explanation under every field of the inspector. Turn off once you know the editor well.' },
   iconSize: { label: 'Marker size', help: 'Size of route points, checkpoint posts and helper models, in world units. Increase it for big tracks.' },
   uiFont: { label: 'Interface font', help: 'Default uses the system font. Mario Kart Wii uses M PLUS 1, a free font included with the editor that looks like the lettering of the game menus. No game files are needed.' },

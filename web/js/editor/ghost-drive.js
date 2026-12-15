@@ -540,9 +540,60 @@ export function buildGhostDrive(ghost, kmp, heights = null) {
     steerToLanes(drive, anchors);
   }
   if (limits) drive.side = keepOnRoad(drive, limits);
+  drive.limits = limits;
   drive.flight = flyGhost(drive, heights, ghost, presses);
   drive.tricks = performTricks(drive, presses, ghost.vehicle >= FIRST_BIKE);
   return drive;
+}
+
+// How wide the road is where the kart is, across, from the collision (null without it).
+export function roadWidthAt(drive, frame) {
+  const limits = drive.limits, f = Math.max(0, Math.min(drive.total - 1, Math.floor(frame)));
+  if (!limits || !limits.low.length) return null;
+  const length = drive.route.length, at = Math.floor((((drive.distance[f] % length) + length) % length) / ROAD_SAMPLE) % limits.low.length;
+  return limits.high[at] - limits.low[at] + 2 * ROAD_MARGIN;
+}
+
+// A drive made up for a track that has no ghost, to see it from a kart at its real size: the
+// accelerate held from the start, the stick following the enemy route's bends, at about the usual
+// speed of a 150cc race without items, for the track's laps. It has the fields of a parsed ghost
+// (parseRKG) that the drive and the preview use.
+export const PREVIEW_SPEED = 80; // units per frame
+export const PREVIEW_VEHICLE = 1, PREVIEW_CHARACTER = 0; // Standard Kart M, Mario: mdf_kart-mr.szs
+export function previewGhost(kmp, { laps = kmp.STGI?.[0]?.laps || 3, speed = PREVIEW_SPEED } = {}) {
+  const route = lapRoute(kmp), lapCount = Math.max(1, Math.min(9, laps));
+  // The first lap is a little slower: the kart is still getting up to speed after the start.
+  const lapFrames = Array.from({ length: lapCount }, (_, i) => Math.round(route.length / speed) + (i ? 0 : 45));
+  const total = COUNTDOWN_FRAMES + lapFrames.reduce((sum, n) => sum + n, 0) + 1;
+  const runs = (states) => {
+    const list = [];
+    for (const state of states) {
+      const last = list[list.length - 1];
+      if (last && last.state === state && last.frames < 255) last.frames++;
+      else list.push({ state, frames: 1 });
+    }
+    return list;
+  };
+  const stick = new Array(total);
+  let travelled = 0, pace = .5;
+  for (let f = 0; f < total; f++) {
+    // As buildGhostDrive eases it: what the stick does is worked out where the kart will be.
+    pace += (1 - pace) * .02;
+    if (f >= COUNTDOWN_FRAMES) travelled += speed * pace;
+    const x = f < COUNTDOWN_FRAMES ? 0 : stickFollowingRoute(route, travelled);
+    stick[f] = (Math.max(0, Math.min(14, Math.round(x * 7) + 7)) << 4) | 7;
+  }
+  const time = (frames) => {
+    const ms = Math.round(frames / FRAMES_PER_SECOND * 1000);
+    return { minutes: Math.floor(ms / 60000), seconds: Math.floor(ms / 1000) % 60, milliseconds: ms % 1000 };
+  };
+  const splits = Array.from({ length: 5 }, (_, i) => time(lapFrames[i] || 0));
+  return {
+    preview: true,
+    track: -1, vehicle: PREVIEW_VEHICLE, character: PREVIEW_CHARACTER, laps: lapCount, miiName: '',
+    time: time(total - 1 - COUNTDOWN_FRAMES), splits, speed,
+    inputs: { face: runs(new Array(total).fill(1)), direction: runs(stick), tricks: [] },
+  };
 }
 
 // Whether the open track is the one this ghost was driven on. The file's name says it for the game's
@@ -702,6 +753,8 @@ export function ghostCamera(pose, view) {
   // Along the way the kart goes when the path says it, which is not where its body points in a drift.
   const [x, , z] = pose.position, y = pose.focusY ?? pose.position[1], [fx, fz] = pose.view || pose.forward;
   if (view === 'above') return { position: [x, y + 6000, z - 200], target: [x, y, z], fov: 50 };
+  // From the driver's seat: the road as the player sees it from the kart, at its height.
+  if (view === 'driver') return { position: [x - fx * 30, y + 140, z - fz * 30], target: [x + fx * 1200, y + 100, z + fz * 1200], fov: 70 };
   if (view === 'side') return { position: [x - fz * 1400, y + 350, z + fx * 1400], target: [x, y + 100, z], fov: 45 };
   // Behind, always at the same distance and angle: a boost does not move the view.
   const back = 900;

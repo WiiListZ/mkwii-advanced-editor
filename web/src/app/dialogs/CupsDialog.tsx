@@ -281,7 +281,8 @@ export function CupsDialog({ initialFile, close }: { initialFile?: string; close
       const progress = (text: string) => { editor.busy = text; editor.bump("ui"); };
       try {
         const { writes, notes, plan: writtenPlan, musicApplied } = await buildWrites(arrangement, { moveMusic, moveVideos, saved: replacedMusic, progress });
-        if (!writes.length) { toast.info("Nothing to write: the files already match."); return false; }
+        // Nothing to write can also mean a source was missing (an original music without its .bak): say why.
+        if (!writes.length) { toast.info(notes.length ? "Nothing was written" : "Nothing to write: the files already match.", notes.length ? { description: notes.join(" "), duration: 12000 } : undefined); return false; }
         const open = editor.doc.filePath?.toLowerCase();
         const touchesOpen = !!open && writes.some((w) => w.path.toLowerCase() === open);
         const snapshot = await writeAll(writes, { backup: choice.backup, label: lines.slice(0, 3).join(" · ") + (lines.length > 3 ? ` · ${lines.length - 3} more` : ""), details: { lines, cupMusic: snapshotCupMusic(writes.map((w) => w.path)) }, progress });
@@ -773,7 +774,7 @@ export function CupsApplyDialog({ lines, musicKept = [], title, description, wri
       </ul>
       <p className="m-0 text-xs text-muted-foreground">{written ?? <>Written: the track archives and their <code>_d</code> multiplayer copies in Race/Course, the music in sound/strm when it moves, the preview videos in thp when they move, and the names in every language archive of Scene/UI.{musicKept.length ? ` Music that stays with its position (shared file): ${musicKept.join("; ")}.` : ""}</>}</p>
       <div className="space-y-2 rounded-md border p-3 text-xs">
-        <label htmlFor={backupId} className="flex cursor-pointer items-center gap-2 font-medium"><Checkbox id={backupId} checked={backup} onCheckedChange={(checked) => setBackup(checked === true)} /> Make a backup first?</label>
+        <label htmlFor={backupId} className="flex cursor-pointer items-center gap-2 font-medium"><Checkbox id={backupId} data-backup-checkbox checked={backup} onCheckedChange={(checked) => setBackup(checked === true)} /> Make a backup first?</label>
         <p className="m-0 text-muted-foreground">{backup ? <>A copy of every affected file is saved before writing. <b>Backups</b> can restore it later.</> : "Write the changes without creating a backup or .bak files."}</p>
       </div>
       <DialogFooter>

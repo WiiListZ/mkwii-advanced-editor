@@ -11,7 +11,8 @@ import { curveCorner, roundedSegmentXZ } from './curve-radius.js';
 import { limitRoadClearance } from './road-clearance.js';
 import { smoothRoadWidths } from './road-widths.js';
 import { addReplayCameras } from './cameras.js';
-import { buildShortcuts, linkSections, placeScenery, shortcutWallGaps, shortcutWalls } from './track-branches.js';
+import { buildShortcuts, linkSections, placeScenery, roadJunctions, frameAcross, stretchStrips } from './track-branches.js';
+import { wallSpans } from './road-junctions.js';
 
 // MKW forces a respawn whenever the kart's world Y is below zero, regardless
 // of KCL. Generator heights are relative to this safe world-space baseline.
@@ -65,7 +66,17 @@ export const PRESETS = {
   },
   Kidney: () => ring(10, 20000, 14000, () => 0, (t) => 1 - 0.35 * Math.max(0, Math.cos(t)) ** 2),
   Hilly: () => ring(12, 24000, 18000, (t) => 1500 + Math.sin(t * 3) * 1500),
-  Random: () => ring(10, 22000, 18000, () => Math.round(Math.random() * 6) * 300, () => 0.7 + Math.random() * 0.45),
+  // Another one when the layout has something to point out (a start on a bend, a slope too steep).
+  Random: () => {
+    let points;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const heights = Math.random() < .5 ? 300 : 200;
+      points = dressRoad(ring(10, 22000, 18000, () => Math.round(Math.random() * 6) * heights, () => 0.7 + Math.random() * 0.45),
+        { narrow: .8 + Math.random() * .15, wide: 1.1 + Math.random() * .3, bank: 5 + Math.random() * 15, vary: .12 });
+      if (!layoutIssues(points).length) break;
+    }
+    return points;
+  },
 };
 
 // Complete starts for a track: a shape with the look, road and scenery that go with it. All of it can
@@ -73,30 +84,54 @@ export const PRESETS = {
 export const TEMPLATES = {
   'Grand Prix circuit': {
     help: 'A fast oval on asphalt: wide road, boost pads, trees.',
-    points: () => PRESETS.Oval(),
+    points: () => dressRoad(PRESETS.Oval().map((p) => ({ ...p, y: p.z > 0 ? 900 : p.z === 0 ? 450 : 0 })), { narrow: 1, wide: 1.2, bank: 14 }),
     params: { style: 'circuit', roadWidth: 3800, offroadWidth: 1800, wallHeight: 700, itemRows: 2, boostPads: 2, scenery: 'light', laps: 3 },
   },
   'Mountain rally': {
     help: 'Up and down on dirt: a narrower road, wide verges, thick woods.',
-    points: () => ring(12, 24000, 18000, (t) => 1000 + Math.sin(t * 3) * 900),
+    points: () => dressRoad(ring(12, 24000, 18000, (t) => 1000 + Math.sin(t * 3) * 900), { narrow: .85, wide: 1.2, bank: 9 }),
     params: { style: 'rally', roadWidth: 3200, offroadWidth: 2400, wallHeight: 500, itemRows: 2, boostPads: 1, scenery: 'dense', laps: 3 },
   },
   'Desert dunes': {
     help: 'Sand everywhere with one tight turn and palm trees.',
-    points: () => PRESETS.Kidney(),
+    points: () => dressRoad(PRESETS.Kidney().map((p, i) => ({ ...p, y: [0, 0, 500, 1100, 400, 900, 200, 700, 300, 0][i] })), { narrow: .9, wide: 1.3, bank: 11 }),
     params: { style: 'desert', roadWidth: 3400, offroadWidth: 3000, wallHeight: 500, itemRows: 2, boostPads: 2, scenery: 'light', laps: 3 },
   },
   'Snow valley': {
     help: 'A snowy road with barriers, going up and down through pines.',
-    points: () => ring(12, 26000, 17000, (t) => 800 + Math.sin(t * 2) * 750),
+    points: () => dressRoad(ring(12, 26000, 17000, (t) => 800 + Math.sin(t * 2) * 750), { narrow: .9, wide: 1.15, bank: 6 }),
     params: { style: 'snow', roadWidth: 3600, offroadWidth: 1600, wallHeight: 700, itemRows: 2, boostPads: 1, scenery: 'light', laps: 3 },
   },
   'Castle crossing': {
     help: 'Stone paving and a road that crosses itself over a bridge.',
-    points: () => PRESETS['Figure eight'](),
+    points: () => dressRoad(PRESETS['Figure eight'](), { narrow: .9, wide: 1.15, bank: 8 }),
     params: { style: 'castle', roadWidth: 3400, offroadWidth: 1400, wallHeight: 900, itemRows: 2, boostPads: 1, scenery: 'light', laps: 3 },
   },
 };
+
+// Road widths, slopes and tilts that go with a layout, as a real track has them: the tighter a bend,
+// the wider the road there (up to `wide`) and the more it is banked into the turn (up to `bank`
+// degrees); straights are `narrow` and flat across. Each point's steepest slope follows how much the
+// road climbs to its neighbours: a short climb is steep, a long one gentle. The starting grid stays
+// flat across and at the full width. `vary`: a random part in each width.
+function dressRoad(points, { narrow, wide, bank, vary = 0 }) {
+  const n = points.length, { samples, length, parameters } = sampleSpline(points, 400);
+  const bends = turns(samples, { step: length / samples.length });
+  const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
+  return points.map((p, i) => {
+    const at = parameters.reduce((best, t, k) => Math.abs(t - i) < Math.abs(parameters[best] - i) ? k : best, 0);
+    const { radius, side } = bends[at], bend = clamp((1 / radius - 1 / 22000) / (1 / 8000 - 1 / 22000), 0, 1);
+    const behind = length - at * length / samples.length, ahead = at * length / samples.length;
+    const grid = i === 0 || behind < 8000 || ahead < 3000;
+    let w = narrow + (wide - narrow) * bend + (Math.random() * 2 - 1) * vary;
+    if (grid) w = Math.max(1, w);
+    const climb = Math.max(...[points[(i + n - 1) % n], points[(i + 1) % n]].map((q) => Math.abs(q.y - p.y) / Math.hypot(q.x - p.x, q.z - p.z)));
+    const slope = Math.round(clamp(climb * 170 + 6, 8, 32)), 
+      // `side` is the inside of the bend: the outside edge is the one raised.
+      tilt = grid ? 0 : -side * Math.round(bank * bend);
+    return { ...p, w: Math.round(clamp(w, .7, 1.5) * 20) / 20, slope, ...(tilt ? { bank: tilt } : {}) };
+  });
+}
 
 function ring(n, rx, rz, height, radius = () => 1) {
   const pts = [];
@@ -173,7 +208,20 @@ export function pointsFromStroke(stroke, options = {}) {
 
 // Same layout driven the other way round (the start point stays first).
 export function reverseLayout(points) {
-  return [points[0], ...points.slice(1).reverse()].map((p) => ({ ...p }));
+  // Driven the other way, the edge on the left is the one that was on the right.
+  return [points[0], ...points.slice(1).reverse()].map((p) => ({ ...p, ...(p.bank ? { bank: -p.bank } : {}) }));
+}
+
+// What was placed along the lap, for the layout after reverseLayout: the same places on the road,
+// counted from the start the other way round. Left and right swap for the item boxes, and each
+// shortcut is driven from its other end.
+export function reversePlacements(params) {
+  const back = (t) => (((1 - t) % 1) + 1) % 1;
+  return {
+    ...(Array.isArray(params.boostPositions) ? { boostPositions: params.boostPositions.map(back) } : {}),
+    ...(Array.isArray(params.itemBoxPositions) ? { itemBoxPositions: params.itemBoxPositions.map((p) => ({ ...p, t: back(p.t), offset: -p.offset })) } : {}),
+    ...(params.shortcuts?.length ? { shortcuts: params.shortcuts.map((s) => ({ ...s, from: back(s.to), to: back(s.from), ...(s.via ? { via: [...s.via].reverse() } : {}) })) } : {}),
+  };
 }
 
 // Layout grown or shrunk around its centre (heights are kept).
@@ -274,7 +322,7 @@ function easeTurns(samples, minRadius) {
   return true;
 }
 const sampleCache = new Map();
-const copySamples = (result) => ({ ...result, samples: result.samples.map((s) => [...s]), bridges: result.bridges.map((p) => [...p]), crossings: result.crossings.map((p) => [...p]), flattened: result.flattened.map((p) => [...p]) });
+const copySamples = (result) => ({ ...result, samples: result.samples.map((s) => [...s]), bridges: result.bridges.map((p) => [...p]), crossings: result.crossings.map((p) => [...p]), flattened: result.flattened.map((p) => [...p]), unreached: result.unreached.map((p) => [...p]) });
 
 // VS races place twelve karts in a straight 2000 × 5300 area behind KTPT,
 // all at the same height. Flatten the height and reserve width without
@@ -296,6 +344,7 @@ function prepareStartGrid(samples, P) {
     const weight = outside >= blend ? 0 : (1 + Math.cos(Math.PI * outside / blend)) / 2;
     const s = samples[i];
     s[1] += (origin[1] - s[1]) * weight;
+    s[6] *= 1 - weight; // the twelve karts start on a road that is flat across too
     s[3] = Math.max(s[3], 1 + (3200 / P.roadWidth - 1) * weight);
     // Mark the flat part used by the actual grid and its width transition.
     // X/Z remain exactly as drawn; roadFrames provides room for the karts.
@@ -306,20 +355,40 @@ function prepareStartGrid(samples, P) {
   return guard;
 }
 
+// Each control point's own road settings, blended along the lap between it and the next point
+// (eased in and out, so a change does not start with a kink): the steepest grade the road may
+// have there (`slope`, in percent; 20 when not set) and how far it tilts across (`bank`, in
+// degrees; positive raises the left edge, as seen driving).
+export const DEFAULT_SLOPE = 20, MIN_SLOPE = 5, MAX_POINT_SLOPE = 40, MAX_BANK = 30;
+const pointSlope = (p) => Math.max(MIN_SLOPE, Math.min(MAX_POINT_SLOPE, Number.isFinite(p.slope) ? p.slope : DEFAULT_SLOPE)) / 100;
+const pointBank = (p) => Math.max(-MAX_BANK, Math.min(MAX_BANK, Number.isFinite(p.bank) ? p.bank : 0));
+function pointSettings(points, parameter) {
+  const n = points.length, k = Math.floor(parameter), t = parameter - k, u = t * t * (3 - 2 * t);
+  const a = points[((k % n) + n) % n], b = points[(((k + 1) % n) + n) % n];
+  return [pointSlope(a) + (pointSlope(b) - pointSlope(a)) * u, pointBank(a) + (pointBank(b) - pointBank(a)) * u];
+}
+
 export function trackSamples(points, params = {}) {
   const P = { ...DEFAULT_PARAMS, ...params };
   // Drawing, 3D/model building and layout checks share the same geometry.
   // Item/texture edits must not repeat the vertical constraint solver.
   const cacheKey = JSON.stringify([points, P.roadWidth, P.offroadWidth, P.wallHeight, P.step, P.autoBridges]);
   if (sampleCache.has(cacheKey)) return copySamples(sampleCache.get(cacheKey));
-  const { samples: raw, length } = sampleSpline(points, P.step, MAX_TRACK_SAMPLES);
+  const { samples: raw, length, parameters } = sampleSpline(points, P.step, MAX_TRACK_SAMPLES);
   const n = raw.length;
   const sampleStep = Math.round(length / P.step) > MAX_TRACK_SAMPLES ? length / n : P.step;
   P.step = sampleStep;
-  if (!n) return { samples: raw, length, bridges: [], crossings: [], flattened: [] };
-  const samples = raw.map((s) => [...s]);
+  if (!n) return { samples: raw, length, bridges: [], crossings: [], flattened: [], unreached: [] };
+  // [x, y, z, width, start grid, steepest grade, bank]
+  const samples = raw.map((s, i) => [...s, 0, ...pointSettings(points, parameters[i])]);
   // Each round leaves smaller gaps to spread: a few rounds bring the bends close to the radius.
   for (let round = 0; round < 6 && easeTurns(samples, MIN_TURN_RADIUS * P.roadWidth); round++);
+  // The sample closest to each control point, and the height asked for there.
+  const asked = points.map((p, k) => {
+    let best = 0;
+    for (let i = 1; i < n; i++) if (Math.abs(parameters[i] - k) < Math.abs(parameters[best] - k)) best = i;
+    return { i: best, y: p.y };
+  });
   const startGuard = prepareStartGrid(samples, P);
   const run = (i) => Math.hypot(samples[(i + 1) % n][0] - samples[i][0], samples[(i + 1) % n][2] - samples[i][2]) || P.step;
   const flattened = [];
@@ -343,9 +412,13 @@ export function trackSamples(points, params = {}) {
   const clearancePairs = P.autoBridges ? crossingPairs(samples, P, new Float64Array(n), intersections, false) : [];
   smoothRoadGrades(samples, P, clearancePairs);
   const crossings = thin(lowCrossings(samples, P, intersections), P.roadWidth * 2);
+  // Points whose height the road does not reach: the slope allowed there is too gentle for the
+  // distance to the next points (not at the start, which is kept flat, nor where a bridge lifts it).
+  const unreached = asked.filter(({ i, y }) => startGuard[i] === 1 && Math.abs(samples[i][1] - y) > 300 && !(P.autoBridges && samples[i][1] > y))
+    .map(({ i }) => [samples[i][0], samples[i][2]]);
   const heightOffset = Math.max(TRACK_BASE_HEIGHT, 1000 - samples.reduce((lowest, s) => Math.min(lowest, s[1]), Infinity));
   for (const s of samples) s[1] += heightOffset;
-  const result = { samples, length, sampleStep, bridges, crossings, heightOffset, flattened: thin(flattened, P.roadWidth) };
+  const result = { samples, length, sampleStep, bridges, crossings, heightOffset, flattened: thin(flattened, P.roadWidth), unreached };
   if (sampleCache.size >= 4) sampleCache.delete(sampleCache.keys().next().value);
   sampleCache.set(cacheKey, result);
   return copySamples(result);
@@ -429,7 +502,7 @@ function turns(samples, P) {
 export function layoutIssues(points, params = {}) {
   const P = { ...DEFAULT_PARAMS, ...params };
   if (points.length < 3) return [{ level: 'error', message: 'A track needs at least 3 points.', at: [] }];
-  const { samples, length, sampleStep, bridges, crossings, flattened } = trackSamples(points, P);
+  const { samples, length, sampleStep, bridges, crossings, flattened, unreached } = trackSamples(points, P);
   P.step = sampleStep;
   const issues = [];
   if (bridges.length) issues.push({ level: 'info', message: `The road crosses itself ${bridges.length === 1 ? 'once' : `${bridges.length} times`} (blue marks): ${bridges.length === 1 ? 'it is' : 'they are'} built as a bridge, high enough to drive under, with gentle ramps. Raise a point there (Height) to choose which way goes over.`, at: bridges });
@@ -438,6 +511,7 @@ export function layoutIssues(points, params = {}) {
   turns(samples, P).forEach((t, i) => { if (t.radius < (P.roadWidth * samples[i][3]) / 2 * 1.15) tight.push([samples[i][0], samples[i][2]]); });
   if (tight.length) issues.push({ level: 'info', message: 'Some turns are tighter than the road is wide (blue marks): the inside of the turn is made narrower there so the road does not fold over. Spread the points of the turn for a wider road.', at: thin(tight, P.roadWidth) });
   if (flattened.length) issues.push({ level: 'info', message: 'Some slopes are too steep to climb (blue marks): the height change is spread over a longer stretch.', at: flattened });
+  if (unreached.length) issues.push({ level: 'info', message: `${unreached.length === 1 ? 'A point does' : 'Some points do'} not reach ${unreached.length === 1 ? 'its' : 'their'} height (blue marks): the steepest slope allowed there is too gentle for the distance to the next points. Raise Steepest slope, or move the points further apart.`, at: thin(unreached, P.roadWidth) });
   const missingGrid = uncoveredStartGrid(roadFrames(samples, P));
   if (missingGrid.length) issues.push({ level: 'error', fix: 'start', message: 'The start line is on a bend: the starting grid of twelve karts lines up straight behind it, and some would be off the road (red marks). Move the start to a straighter part; the shape stays as drawn.', at: thin(missingGrid.map((p) => [p[0], p[2]]), P.roadWidth) });
   if (length < 20000) issues.push({ level: 'error', message: 'The layout is too short for the twelve-kart starting straight. Make it larger (at least 20000 units long).', at: [] });
@@ -495,6 +569,7 @@ function thin(list, spacing) {
 export function roadFrames(samples, params = {}) {
   const P = { ...DEFAULT_PARAMS, ...params };
   const n = samples.length;
+  const tilts = bankTilts(samples, P);
   let frames = samples.map((s, i) => {
     const a = samples[(i - 1 + n) % n], b = samples[(i + 1) % n];
     const incoming = Math.hypot(s[0] - a[0], s[2] - a[2]) || 1, outgoing = Math.hypot(b[0] - s[0], b[2] - s[2]) || 1;
@@ -503,13 +578,13 @@ export function roadFrames(samples, params = {}) {
     const l = Math.hypot(tx, tz) || 1;
     tx /= l; tz /= l;
     const half = (P.roadWidth * Math.max(.1, s[3])) / 2;
-    const left = [tz, -tx];
-    const at = (d) => [s[0] + left[0] * d, s[1], s[2] + left[1] * d];
+    const left = [tz, -tx], tilt = tilts[i];
+    const at = (d) => [s[0] + left[0] * d, s[1] + d * tilt, s[2] + left[1] * d];
     // Start with the requested width. Actual offset geometry below determines
     // its limits, rather than a neighbourhood radius with an unstable side.
     const hl = half, hr = half, ol = P.offroadWidth, or = P.offroadWidth;
     return {
-      c: [s[0], s[1], s[2]], t: [tx, tz], left, half: (hl + hr) / 2, hl, hr, ol, or,
+      c: [s[0], s[1], s[2]], t: [tx, tz], left, tilt, half: (hl + hr) / 2, hl, hr, ol, or,
       L: at(hl), R: at(-hr), LO: at(hl + ol), RO: at(-hr - or),
     };
   });
@@ -542,12 +617,29 @@ export function roadFrames(samples, params = {}) {
   if (P.offroadWidth > 0) smoothRoadWidths(frames, asphalt, { limits: widths.map((w) => [w[0] * .96, w[1] * .96]), floors: grid });
   else for (let i = 0; i < n; i++) asphalt[i] = [...widths[i]];
   return frames.map((f, i) => {
-    const at = (d) => [f.c[0] + f.left[0] * d, f.c[1], f.c[2] + f.left[1] * d];
+    const at = (d) => [f.c[0] + f.left[0] * d, f.c[1] + d * f.tilt, f.c[2] + f.left[1] * d];
     // Give up shoulder space before narrowing the asphalt. Keep a small
     // shoulder when enabled so its surface/kerb triangles remain nondegenerate.
     const [hl, hr] = asphalt[i];
     const ol = widths[i][0] - hl, or = widths[i][1] - hr;
     return { ...f, hl, hr, ol, or, half: (hl + hr) / 2, L: at(hl), R: at(-hr), LO: at(hl + ol), RO: at(-hr - or) };
+  });
+}
+
+// How much the road rises across, per unit to the left, at each sample (tan of its bank). A
+// shortcut's road is flat across, so the bank fades out around the places where one leaves or joins.
+function bankTilts(samples, P) {
+  const n = samples.length, tilts = samples.map((s) => Math.tan((s[6] || 0) * Math.PI / 180));
+  const ends = (P.shortcuts || []).flatMap((s) => [s.from, s.to]).filter(Number.isFinite);
+  if (!ends.length || !tilts.some(Boolean)) return tilts;
+  let length = 0;
+  for (let i = 0; i < n; i++) length += Math.hypot(samples[(i + 1) % n][0] - samples[i][0], samples[(i + 1) % n][2] - samples[i][2]);
+  const flat = P.roadWidth, blend = P.roadWidth * 2;
+  return tilts.map((tilt, i) => {
+    if (!tilt) return 0;
+    const away = Math.min(...ends.map((t) => { const d = Math.abs(i / n - t) % 1; return Math.min(d, 1 - d) * length; }));
+    const w = away <= flat ? 0 : away >= flat + blend ? 1 : (1 - Math.cos(Math.PI * (away - flat) / blend)) / 2;
+    return tilt * w;
   });
 }
 
@@ -558,8 +650,8 @@ export function generateTrack(points, params = {}) {
   const { samples, length, sampleStep, heightOffset } = trackSamples(points, P);
   P.step = sampleStep;
   const n = samples.length, frames = roadFrames(samples, P);
-  const { shortcuts, problems: shortcutProblems, crossesStart: shortcutCrossesStart } = buildShortcuts(frames, { ...P, heightOffset });
-  const wallGaps = shortcutWallGaps(frames, shortcuts, P);
+  const { shortcuts, problems: shortcutProblems, notes: shortcutNotes = [], crossesStart: shortcutCrossesStart } = buildShortcuts(frames, { ...P, heightOffset });
+  const junctions = roadJunctions(frames, shortcuts, (P.wallHeight || 0) + 800), openReach = Math.max(400, P.wallHeight || 0);
   const yaw = (dx, dz) => Math.round((Math.atan2(dx, dz) * 180) / Math.PI * 100) / 100;
 
   // Boost pads: samples on the straightest parts of the track.
@@ -603,7 +695,67 @@ export function generateTrack(points, params = {}) {
   };
   const face = (a, b, c, mat, uv) => model.push({ mat, v: [...a, ...b, ...c], uv });
   const depth = Math.max(300, Math.min(600, P.roadWidth * .16));
-  const groundY = [...frames, ...shortcuts.flatMap((s) => s.frames)].reduce((lowest, f) => Math.min(lowest, f.c[1]), Infinity) - depth - 40;
+  const groundY = [...frames, ...shortcuts.flatMap((s) => s.frames)].reduce((lowest, f) => Math.min(lowest, f.LO[1], f.RO[1]), Infinity) - depth - 40;
+  // A triangle without the parts on other roads: what is left of it, in the model, the collision or both.
+  const cutFace = (roads, a, b, c, flag, mat, uv) => {
+    let pieces = [[a, b, c].map((p, k) => [...p, ...(uv ? uv.slice(k * 2, k * 2 + 2) : [0, 0])])];
+    for (const road of roads) pieces = pieces.flatMap((piece) => road.cut(piece));
+    for (const piece of pieces) for (let k = 1; k + 1 < piece.length; k++) {
+      const [p, q, r] = [piece[0], piece[k], piece[k + 1]].map((v) => v.slice(0, 3));
+      const map = mat ? [piece[0], piece[k], piece[k + 1]].flatMap((v) => v.slice(3)) : undefined;
+      if (Math.abs((q[0] - p[0]) * (r[2] - p[2]) - (r[0] - p[0]) * (q[2] - p[2])) < 2) continue;
+      if (flag === null) face(p, q, r, mat, map); else tri(p, q, r, flag, mat, map);
+    }
+  };
+  // What opens the main road's verges and walls.
+  const mainOpen = [junctions.roads, junctions.down];
+  // A wall from a to b, open where the other roads pass. `left`: on the left of its road.
+  const wall = (a, b, roads, v0, v1, left) => {
+    for (const [from, to] of wallSpans(a, b, roads, openReach)) {
+      const at = (t) => a.map((v, k) => v + (b[k] - v) * t), up = (p) => [p[0], p[1] + P.wallHeight, p[2]];
+      const p = at(from), q = at(to), vp = v0 + (v1 - v0) * from, vq = v0 + (v1 - v0) * to;
+      if (left) {
+        tri(p, q, up(q), 0x000C, 'wall', [vp, 0, vq, 0, vq, 1]);
+        tri(p, up(q), up(p), 0x000C, 'wall', [vp, 0, vq, 1, vp, 1]);
+      } else {
+        tri(p, up(q), q, 0x000C, 'wall', [vp, 0, vq, 1, vq, 0]);
+        tri(p, up(p), up(q), 0x000C, 'wall', [vp, 0, vp, 1, vq, 1]);
+      }
+    }
+  };
+  // The side of a cutting in the main road: from the edge a -> b of a shortcut going down into it up
+  // to the surface of the roads `over` it.
+  const cuttingSide = (over, a, b, v0, v1, left) => {
+    for (const [from, to, yFrom, yTo] of over.flatMap((road) => road.covers(a, b))) {
+      const at = (t) => a.map((v, k) => v + (b[k] - v) * t), p = at(from), q = at(to), vp = v0 + (v1 - v0) * from, vq = v0 + (v1 - v0) * to;
+      const pt = [p[0], Math.max(p[1], yFrom), p[2]], qt = [q[0], Math.max(q[1], yTo), q[2]], hp = (pt[1] - p[1]) / 600, hq = (qt[1] - q[1]) / 600;
+      if (hq > .01) { if (left) tri(p, q, qt, 0x000C, 'foundation', [0, vp, 0, vq, hq, vq]); else tri(p, qt, q, 0x000C, 'foundation', [0, vp, hq, vq, 0, vq]); }
+      if (hp > .01) { if (left) tri(p, qt, pt, 0x000C, 'foundation', [0, vp, hq, vq, hp, vp]); else tri(p, pt, qt, 0x000C, 'foundation', [0, vp, hp, vp, hq, vq]); }
+    }
+  };
+  // The end of a cutting, where the shortcut passes under the main road: the side of the road's deck
+  // across it. `facing`: seen from along the shortcut's direction (1) or against it (-1).
+  const cuttingEnd = (over, f, facing) => {
+    for (const [from, to, yFrom, yTo] of over.flatMap((road) => road.covers(f.L, f.R))) {
+      const at = (t, y) => [f.L[0] + (f.R[0] - f.L[0]) * t, y, f.L[2] + (f.R[2] - f.L[2]) * t], w = Math.hypot(f.R[0] - f.L[0], f.R[2] - f.L[2]) / 900;
+      const a = at(from, yFrom), b = at(to, yTo), c = at(to, yTo - depth), d = at(from, yFrom - depth);
+      const quad = [[a, [0, from * w]], [b, [0, to * w]], [c, [1, to * w]], [d, [1, from * w]]];
+      for (const order of facing > 0 ? [[0, 1, 2], [0, 2, 3]] : [[0, 2, 1], [0, 3, 2]]) face(...order.map((k) => quad[k][0]), 'foundation', order.flatMap((k) => quad[k][1]));
+    }
+  };
+  // The side of a deck under its edge from a to b, not drawn inside another road's deck.
+  const deckSide = (a, b, down, roads, u0, u1, left) => {
+    for (const [from, to] of wallSpans(a, b, roads, 60)) {
+      const at = (t) => a.map((v, k) => v + (b[k] - v) * t), p = at(from), q = at(to), up = u0 + (u1 - u0) * from, uq = u0 + (u1 - u0) * to;
+      if (left) {
+        face(p, q, down(q), 'foundation', [up, 0, uq, 0, uq, 1]);
+        face(p, down(q), down(p), 'foundation', [up, 0, uq, 1, up, 1]);
+      } else {
+        face(p, down(q), q, 'foundation', [up, 0, uq, 1, uq, 0]);
+        face(p, down(p), down(q), 'foundation', [up, 0, up, 1, uq, 1]);
+      }
+    }
+  };
   const lower = (p) => [p[0], p[1] - depth, p[2]];
   const raised = (p) => [p[0], p[1] + 6, p[2]];
   const support = (center, top) => {
@@ -636,63 +788,56 @@ export function generateTrack(points, params = {}) {
       ((f.L[0] - p[0]) * f.left[0] + (f.L[2] - p[2]) * f.left[1]) / (f.hl + f.hr),
       ((p[0] - f.c[0]) * f.t[0] + (p[2] - f.c[2]) * f.t[1]) / (f.hl + f.hr),
     ]);
+    // Open over a cutting; under a ramp going up, the road goes on but is not drawn just below it.
+    const roadOpen = [junctions.down, junctions.up];
     if (roadMat === 'road') {
       // On a bend the road's piece is a trapezoid (its outer edge longer). Two triangles mapped
       // straight onto the texture bend its lines at their diagonal, so the edge line of the road
       // zigzags: the model is cut into strips across the road, each nearly a parallelogram. The
       // collision keeps its two triangles.
-      tri(f.L, f.R, g.R, roadFlag, null);
-      tri(f.L, g.R, g.L, roadFlag, null);
+      cutFace([junctions.down], f.L, f.R, g.R, roadFlag, null);
+      cutFace([junctions.down], f.L, g.R, g.L, roadFlag, null);
       const strips = Math.max(1, Math.round((f.hl + f.hr) / ROAD_STRIP));
       const across = (frame, u) => [0, 1, 2].map((k) => frame.L[k] + (frame.R[k] - frame.L[k]) * u);
       for (let c = 0; c < strips; c++) {
         const u0 = c / strips, u1 = (c + 1) / strips;
         const fa = across(f, u0), fb = across(f, u1), ga = across(g, u0), gb = across(g, u1);
-        face(fa, fb, gb, 'road', [u0, roadV0, u1, roadV0, u1, roadV1]);
-        face(fa, gb, ga, 'road', [u0, roadV0, u1, roadV1, u0, roadV1]);
+        cutFace(roadOpen, fa, fb, gb, null, 'road', [u0, roadV0, u1, roadV0, u1, roadV1]);
+        cutFace(roadOpen, fa, gb, ga, null, 'road', [u0, roadV0, u1, roadV1, u0, roadV1]);
       }
     } else {
-      tri(f.L, f.R, g.R, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, f.R, g.R) : [0, roadV0, 1, roadV0, 1, roadV1]);
-      tri(f.L, g.R, g.L, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, g.R, g.L) : [0, roadV0, 1, roadV1, 0, roadV1]);
+      cutFace([junctions.down], f.L, f.R, g.R, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, f.R, g.R) : [0, roadV0, 1, roadV0, 1, roadV1]);
+      cutFace([junctions.down], f.L, g.R, g.L, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, g.R, g.L) : [0, roadV0, 1, roadV1, 0, roadV1]);
     }
     if (P.offroadWidth > 0) {
       // Planar mapping keeps grass/sand at a constant scale when a shoulder
       // narrows, rather than stretching a full tile across a tiny inner edge.
       const offUV = (...points) => points.flatMap((p) => [p[0] / 1800, p[2] / 1800]);
-      tri(f.LO, f.L, g.L, 0x0003, 'offroad', offUV(f.LO, f.L, g.L));
-      tri(f.LO, g.L, g.LO, 0x0003, 'offroad', offUV(f.LO, g.L, g.LO));
-      tri(f.R, f.RO, g.RO, 0x0003, 'offroad', offUV(f.R, f.RO, g.RO));
-      tri(f.R, g.RO, g.R, 0x0003, 'offroad', offUV(f.R, g.RO, g.R));
+      cutFace(mainOpen, f.LO, f.L, g.L, 0x0003, 'offroad', offUV(f.LO, f.L, g.L));
+      cutFace(mainOpen, f.LO, g.L, g.LO, 0x0003, 'offroad', offUV(f.LO, g.L, g.LO));
+      cutFace(mainOpen, f.R, f.RO, g.RO, 0x0003, 'offroad', offUV(f.R, f.RO, g.RO));
+      cutFace(mainOpen, f.R, g.RO, g.R, 0x0003, 'offroad', offUV(f.R, g.RO, g.R));
     }
     if (P.walls && P.wallHeight > 0) {
-      const up = (p) => [p[0], p[1] + P.wallHeight, p[2]];
       const lb0 = P.offroadWidth > 0 ? f.LO : f.L, lb1 = P.offroadWidth > 0 ? g.LO : g.L;
       const rb0 = P.offroadWidth > 0 ? f.RO : f.R, rb1 = P.offroadWidth > 0 ? g.RO : g.R;
-      if (!wallGaps.has(`${i}:1`)) {
-        tri(lb0, lb1, up(lb1), 0x000C, 'wall', [v0, 0, v1, 0, v1, 1]);
-        tri(lb0, up(lb1), up(lb0), 0x000C, 'wall', [v0, 0, v1, 1, v0, 1]);
-      }
-      if (!wallGaps.has(`${i}:-1`)) {
-        tri(rb0, up(rb1), rb1, 0x000C, 'wall', [v0, 0, v1, 1, v1, 0]);
-        tri(rb0, up(rb0), up(rb1), 0x000C, 'wall', [v0, 0, v0, 1, v1, 1]);
-      }
+      wall(lb0, lb1, mainOpen, v0, v1, true);
+      wall(rb0, rb1, mainOpen, v0, v1, false);
     }
     // The track is a solid deck rather than a zero-thickness ribbon. Side
     // faces and its underside make the actual spline heights readable.
     const lf = lower(f.LO), lg = lower(g.LO), rf = lower(f.RO), rg = lower(g.RO);
     const u0 = previousDist / 900, u1 = dist / 900;
-    face(f.LO, g.LO, lg, 'foundation', [u0, 0, u1, 0, u1, 1]);
-    face(f.LO, lg, lf, 'foundation', [u0, 0, u1, 1, u0, 1]);
-    face(f.RO, rg, g.RO, 'foundation', [u0, 0, u1, 1, u1, 0]);
-    face(f.RO, rf, rg, 'foundation', [u0, 0, u0, 1, u1, 1]);
-    face(lf, lg, rg, 'foundation', [0, u0, 0, u1, 1, u1]);
-    face(lf, rg, rf, 'foundation', [0, u0, 1, u1, 1, u0]);
+    deckSide(f.LO, g.LO, lower, mainOpen, u0, u1, true);
+    deckSide(f.RO, g.RO, lower, mainOpen, u0, u1, false);
+    cutFace([junctions.down], lf, lg, rg, null, 'foundation', [0, u0, 0, u1, 1, u1]);
+    cutFace([junctions.down], lf, rg, rf, null, 'foundation', [0, u0, 1, u1, 1, u0]);
     // Painted kerbs sit just above the shoulder, avoiding coincident faces.
     const kerb = (frame, side) => {
       const edge = side > 0 ? frame.L : frame.R;
       const shoulder = side > 0 ? frame.ol : frame.or;
       const offset = shoulder > 0 ? Math.min(120, shoulder) : -Math.min(120, frame.half * .08);
-      return [edge[0] + frame.left[0] * side * offset, edge[1], edge[2] + frame.left[1] * side * offset];
+      return [edge[0] + frame.left[0] * side * offset, edge[1] + side * offset * (frame.tilt || 0), edge[2] + frame.left[1] * side * offset];
     };
     const cl0 = raised(kerb(f, 1)), cl1 = raised(kerb(g, 1)), cr0 = raised(kerb(f, -1)), cr1 = raised(kerb(g, -1));
     const vl0 = previousDist / 600, vl1 = dist / 600;
@@ -700,65 +845,83 @@ export function generateTrack(points, params = {}) {
     const left = P.offroadWidth > 0 ? [cl0, aL, bL, cl1] : [aL, cl0, cl1, bL];
     const right = P.offroadWidth > 0 ? [aR, cr0, cr1, bR] : [cr0, aR, bR, cr1];
     for (const [a, b, c, d] of [left, right]) {
-      face(a, b, c, 'curb', [0, vl0, 1, vl0, 1, vl1]); face(a, c, d, 'curb', [0, vl0, 1, vl1, 0, vl1]);
+      cutFace(mainOpen, a, b, c, null, 'curb', [0, vl0, 1, vl0, 1, vl1]); cutFace(mainOpen, a, c, d, null, 'curb', [0, vl0, 1, vl1, 0, vl1]);
     }
     if (Math.floor(dist / 6000) !== Math.floor(previousDist / 6000) && f.c[1] - depth - groundY > 700) {
       const skip = Math.ceil((P.roadWidth + P.offroadWidth * 2) * 2 / P.step);
       for (const side of [1, -1]) {
         const edge = side > 0 ? f.LO : f.RO;
         const center = [edge[0] - f.left[0] * side * 230, f.c[1], edge[2] - f.left[1] * side * 230];
+        // Under a road tilted across, the pillar stops under the deck where it stands.
+        const across = side > 0 ? f.hl + f.ol - 230 : -(f.hr + f.or - 230), top = f.c[1] + across * (f.tilt || 0) - depth;
         const blocked = frames.some((other, j) => {
           const delta = Math.min(Math.abs(i - j), n - Math.abs(i - j));
           return delta > skip && other.c[1] < f.c[1] - depth + 250
             && Math.hypot(other.c[0] - center[0], other.c[2] - center[2]) < other.half + P.offroadWidth + 350;
         });
-        if (!blocked) support(center, f.c[1] - depth);
+        // Nor through a shortcut passing under the road.
+        const through = shortcuts.some((s) => s.frames.some((other) => other.c[1] < top + depth + 60 && Math.hypot(other.c[0] - center[0], other.c[2] - center[2]) < other.half + 300));
+        if (!blocked && !through) support(center, top);
       }
     }
   }
 
   // Shortcuts: road with its underside and walls, open where they meet the main road.
-  for (const { frames: branch } of shortcuts) {
+  for (const [index, { frames: branch }] of shortcuts.entries()) {
+    // Its road without what the main road, or a shortcut before it, already covers. A ramp starting
+    // on another road goes over it instead, from the very surface it leaves: no step to climb.
+    const own = junctions.branches[index], far = Math.ceil(P.roadWidth * 1.3 / P.step);
+    const other = junctions.branches.filter((_, k) => k !== index), otherRamps = junctions.ramps.filter((_, k) => k !== index).flat();
+    const over = junctions.over.filter((_, k) => k !== index + 1);
+    const covers = {
+      road: [junctions.asphalt, ...junctions.branches.slice(0, index), ...junctions.ramps.slice(index + 1).flat()],
+      ramp: junctions.ramps.slice(0, index).flat(),
+    };
+    // Its deck a little thinner than the main road's, so the two undersides never share a plane.
+    const lower = (p) => [p[0], p[1] - depth + 12, p[2]];
     const branchTricks = P.trickable ? trickSegments(branch, P.step, false) : new Set();
     let along = 0;
-    const walls = shortcutWalls(frames, branch, P, shortcuts.filter((other) => other.frames !== branch).map((other) => other.frames));
     for (let i = 0; i + 1 < branch.length; i++) {
       const f = branch[i], g = branch[i + 1], step = Math.hypot(g.c[0] - f.c[0], g.c[2] - f.c[2]);
       const v0 = along / P.roadWidth, v1 = (along + step) / P.roadWidth, u0 = along / 900, u1 = (along + step) / 900;
       // A shortcut raised above the ground stands on pillars, like the main road. Not where it
       // passes over the main road.
       if (Math.floor((along + step) / 6000) !== Math.floor(along / 6000) && f.c[1] - depth - groundY > 700
+        && !shortcuts.some((s) => s.frames !== branch && s.frames.some((other) => other.c[1] < f.c[1] + 60 && Math.hypot(other.c[0] - f.c[0], other.c[2] - f.c[2]) < other.half + 300))
         && !frames.some((other) => other.c[1] < f.c[1] - depth && Math.hypot(other.c[0] - f.c[0], other.c[2] - f.c[2]) < other.half + Math.max(other.ol, other.or) + 350)) support(f.c, f.c[1] - depth);
       along += step;
-      const flag = branchTricks.has(i) ? 0x2000 : 0;
-      tri(f.L, f.R, g.R, flag, null);
-      tri(f.L, g.R, g.L, flag, null);
+      const flag = branchTricks.has(i) ? 0x2000 : 0, ramp = f.meets === 'up' || f.meets === 'down';
+      // Where it crosses itself, its earlier stretch stays.
+      const covered = [...(ramp ? covers.ramp : covers.road), own.view((k) => k < i - far)], itself = own.view((k) => Math.abs(k - i) > far);
+      for (let s = 0, floors = stretchStrips(f, g); s < floors; s++) {
+        const fa = frameAcross(f, s / floors), fb = frameAcross(f, (s + 1) / floors), ga = frameAcross(g, s / floors), gb = frameAcross(g, (s + 1) / floors);
+        cutFace(covered, fa, fb, gb, flag, null);
+        cutFace(covered, fa, gb, ga, flag, null);
+      }
       // The model in strips across, as the main road's (its edge line stays straight on bends).
-      const strips = Math.max(1, Math.round(Math.hypot(f.R[0] - f.L[0], f.R[2] - f.L[2]) / ROAD_STRIP));
-      const across = (frame, u) => [0, 1, 2].map((k) => frame.L[k] + (frame.R[k] - frame.L[k]) * u);
+      const strips = Math.max(stretchStrips(f, g), Math.round(Math.hypot(f.R[0] - f.L[0], f.R[2] - f.L[2]) / ROAD_STRIP));
       for (let c = 0; c < strips; c++) {
         const s0 = c / strips, s1 = (c + 1) / strips;
-        const fa = across(f, s0), fb = across(f, s1), ga = across(g, s0), gb = across(g, s1);
-        face(fa, fb, gb, 'road', [s0, v0, s1, v0, s1, v1]);
-        face(fa, gb, ga, 'road', [s0, v0, s1, v1, s0, v1]);
+        const fa = frameAcross(f, s0), fb = frameAcross(f, s1), ga = frameAcross(g, s0), gb = frameAcross(g, s1);
+        cutFace(covered, fa, fb, gb, null, 'road', [s0, v0, s1, v0, s1, v1]);
+        cutFace(covered, fa, gb, ga, null, 'road', [s0, v0, s1, v1, s0, v1]);
       }
       const lf = lower(f.L), lg = lower(g.L), rf = lower(f.R), rg = lower(g.R);
-      face(f.L, g.L, lg, 'foundation', [u0, 0, u1, 0, u1, 1]);
-      face(f.L, lg, lf, 'foundation', [u0, 0, u1, 1, u0, 1]);
-      face(f.R, rg, g.R, 'foundation', [u0, 0, u1, 1, u1, 0]);
-      face(f.R, rf, rg, 'foundation', [u0, 0, u0, 1, u1, 1]);
+      const beside = [...(ramp ? [] : [junctions.deck]), ...other, itself];
+      deckSide(f.L, g.L, lower, beside, u0, u1, true);
+      deckSide(f.R, g.R, lower, beside, u0, u1, false);
+      if (f.meets === 'down') {
+        cuttingSide(over, f.L, g.L, u0, u1, true);
+        cuttingSide(over, f.R, g.R, u0, u1, false);
+        if (!g.meets && i + 2 < branch.length) cuttingEnd(over, g, -1);
+        if (i > 0 && !branch[i - 1].meets) cuttingEnd(over, f, 1);
+      }
       face(lf, lg, rg, 'foundation', [0, u0, 0, u1, 1, u1]);
       face(lf, rg, rf, 'foundation', [0, u0, 1, u1, 1, u0]);
       if (P.walls && P.wallHeight > 0) {
-        const up = (p) => [p[0], p[1] + P.wallHeight, p[2]];
-        if (walls[i][0]) {
-          tri(f.L, g.L, up(g.L), 0x000C, 'wall', [v0, 0, v1, 0, v1, 1]);
-          tri(f.L, up(g.L), up(f.L), 0x000C, 'wall', [v0, 0, v1, 1, v0, 1]);
-        }
-        if (walls[i][1]) {
-          tri(f.R, up(g.R), g.R, 0x000C, 'wall', [v0, 0, v1, 1, v1, 0]);
-          tri(f.R, up(f.R), up(g.R), 0x000C, 'wall', [v0, 0, v0, 1, v1, 1]);
-        }
+        const open = [...(f.meets === 'down' ? over : [junctions.deck]), ...other, ...otherRamps, itself];
+        wall(f.L, g.L, open, v0, v1, true);
+        wall(f.R, g.R, open, v0, v1, false);
       }
     }
   }
@@ -935,8 +1098,8 @@ export function generateTrack(points, params = {}) {
     const d = (offset < 0 ? f.hr : f.hl) * offset, e = (offset < 0 ? g.hr : g.hl) * offset;
     // On the road, like Luigi Circuit's, Bowser's Castle's and most of the game's: the game itself
     // floats the box above its position (an extra 60, as on a few tracks, left them too high).
-    const a = [f.c[0] + f.left[0] * d, f.c[1] + ITEM_BOX_HEIGHT, f.c[2] + f.left[1] * d];
-    const b = [g.c[0] + g.left[0] * e, g.c[1] + ITEM_BOX_HEIGHT, g.c[2] + g.left[1] * e];
+    const a = [f.c[0] + f.left[0] * d, f.c[1] + d * (f.tilt || 0) + ITEM_BOX_HEIGHT, f.c[2] + f.left[1] * d];
+    const b = [g.c[0] + g.left[0] * e, g.c[1] + e * (g.tilt || 0) + ITEM_BOX_HEIGHT, g.c[2] + g.left[1] * e];
     const pos = a.map((v, k) => v + (b[k] - v) * blend);
     kmp.GOBJ.push(make.GOBJ(0x65, pos)); itemBoxes.push({ t, offset, pos });
   }
@@ -975,7 +1138,7 @@ export function generateTrack(points, params = {}) {
     itemBoxes,
     length,
     shortcuts: shortcuts.map(({ i, j, length: size }) => ({ from: i / n, to: j / n, length: size })),
-    shortcutProblems,
+    shortcutProblems, shortcutNotes,
     shortcutCrossesStart,
     sceneryFiles: [...new Map(scenery.map(({ kind }) => [kind.file, { file: kind.file, track: kind.track, id: kind.id }])).values()],
   };

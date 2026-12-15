@@ -23,6 +23,14 @@ const browser = await puppeteer.launch({
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1600,950"],
 });
 const page = await browser.newPage();
+// A wait that runs out names the line of the test that waited (puppeteer's own stack does not).
+for (const name of ["waitForFunction", "waitForSelector"] as const) {
+  const original = (page as any)[name].bind(page);
+  (page as any)[name] = (...args: any[]) => {
+    const caller = new Error().stack?.split("\n").filter((line) => line.includes("ui.smoke.ts"))[1] || "";
+    return original(...args).catch((e: Error) => { e.message += ` (${caller.trim()})`; throw e; });
+  };
+}
 await page.setViewport({ width: 1600, height: 950 });
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
@@ -77,6 +85,7 @@ if (await page.evaluate(() => (window as any).app.settings.hideCursorWhileLookin
   throw new Error("Hide cursor must be enabled by default");
 await shot("1-settings");
 await page.click('#setting-flySpeed');
+await page.waitForFunction(() => [...document.querySelectorAll('[role="option"]')].some((el) => el.textContent === "Fast"));
 await page.evaluate(() => ([...document.querySelectorAll('[role="option"]')].find((el) => el.textContent === "Fast") as HTMLElement)?.click());
 await page.click('#setting-showLabels');
 await page.click('#setting-hideCursorWhileLooking');
@@ -90,7 +99,7 @@ await page.waitForFunction(() => {
 for (let attempt = 0; attempt < 30; attempt++) {
   const saved = await Bun.file(joinPath(testDir, "settings.json")).json();
   if (saved.flySpeed === 1.5 && saved.showLabels === false && saved.hideCursorWhileLooking === false && saved.textureBrushSize === 12) break;
-  if (attempt === 29) throw new Error("Settings changes did not persist");
+  if (attempt === 29) throw new Error("Settings changes did not persist: " + JSON.stringify({ flySpeed: saved.flySpeed, showLabels: saved.showLabels, hideCursorWhileLooking: saved.hideCursorWhileLooking, textureBrushSize: saved.textureBrushSize }));
   await wait(100);
 }
 await page.reload({ waitUntil: "networkidle0" });
@@ -117,8 +126,10 @@ await wait(500);
 await shot("2-generator");
 const clickButton = (text: string) => page.evaluate((t) => { ([...document.querySelectorAll("[role=dialog] button, [role=alertdialog] button")].find((b) => b.textContent?.includes(t)) as HTMLElement)?.click(); }, text);
 await clickButton("Generate track");
-await wait(1500);
+// Building the model, sky and minimap takes a while: wait for the result, not for a fixed time.
+await page.waitForFunction(() => [...document.querySelectorAll("[role=dialog] button, [role=alertdialog] button")].some((b) => b.textContent?.includes("Start editing")), { timeout: 180000 });
 await clickButton("Start editing");
+await page.waitForFunction(() => document.querySelectorAll("#sidebar-tabs [role=tab]").length > 0 && !document.querySelector("[role=dialog]"), { timeout: 60000 });
 await wait(500);
 await shot("3-generated");
 const trackSidebar = await page.evaluate(() => ({
@@ -129,6 +140,7 @@ const trackSidebar = await page.evaluate(() => ({
 if (trackSidebar.tabs?.includes("Objects") || trackSidebar.tabs?.length !== 4 || trackSidebar.modelPartRows || trackSidebar.objectRows)
   throw new Error("Track sidebar should start collapsed with no visible Objects tab: " + JSON.stringify(trackSidebar));
 await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-outliner] span')].find((el) => el.textContent?.trim() === "Objects")?.click());
+await wait(300);
 await page.waitForFunction(() => {
   const id = String((window as any).app.doc.kmp.GOBJ[0]?.uid);
   return !!document.querySelector(`[data-outliner] [data-key="${id}"]`);
@@ -223,7 +235,7 @@ const collisionEdit = await page.evaluate(() => {
   const count = app.doc.kcl.count, x = app.doc.kcl.verts[0], type = app.doc.kcl.flags[0] & 31;
   app.editCollisionVertex(0, 0, x + 20);
   app.editCollisionType((type + 1) & 31);
-  const edited = app.doc.kcl.verts[0] === x + 20 && (app.doc.kcl.flags[0] & 31) === ((type + 1) & 31);
+  const edited = app.doc.kcl.verts[0] === Math.fround(x + 20) && (app.doc.kcl.flags[0] & 31) === ((type + 1) & 31);
   app.duplicateCollisionTriangle();
   const duplicated = app.doc.kcl.count === count + 1;
   app.doc.undo(); app.doc.undo(); app.doc.undo();
@@ -376,6 +388,7 @@ const after = await page.evaluate(() => { const a = (window as any).app; return 
 console.log("gizmo drag moved X by:", Math.round(after.x - before), "undo label:", after.undo);
 const objectCount = await page.evaluate(() => (window as any).app.doc.kmp.GOBJ.length);
 await page.keyboard.down("Control"); await page.keyboard.press("d"); await page.keyboard.up("Control");
+await page.waitForFunction((n) => (window as any).app.doc.kmp.GOBJ.length === n + 1, { timeout: 5000 }, objectCount).catch(() => {});
 const afterDuplicate = await page.evaluate(() => (window as any).app.doc.kmp.GOBJ.length);
 if (afterDuplicate !== objectCount + 1) throw new Error("Ctrl+D did not duplicate the selected object");
 await page.evaluate(() => (window as any).app.doc.undo());

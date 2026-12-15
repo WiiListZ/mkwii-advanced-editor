@@ -90,15 +90,26 @@ try {
   check(true, "opening Replace closes its tooltip");
   await page.keyboard.press("Escape");
   await page.waitForSelector('[role="menu"]', { hidden: true });
+  // The menu gives focus back to Replace once it has closed; hover() blurs it after that.
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Replace");
   await hover("Music of this position", "Choose another track's music");
   await page.click(`${row} [aria-label="Music of this position"]`);
   await page.waitForSelector('[role="menu"]');
   await page.waitForFunction(() => [...document.querySelectorAll('[role="menu"]')].every((el) => getComputedStyle(el).pointerEvents === "auto" && el.getAnimations({ subtree: true }).every((a) => a.playState !== "running")));
   await page.waitForSelector('[role="tooltip"]', { hidden: true });
   check(true, "opening the music menu closes its tooltip");
+  await page.mouse.move(4, 940);
   await page.keyboard.press("Escape");
   await page.waitForSelector('[role="menu"]', { hidden: true });
   await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Music of this position");
+  // Focus given back by a closing menu or dialog, with the mouse elsewhere, does not pop a tooltip up.
+  await new Promise((r) => setTimeout(r, 1200));
+  check(!(await page.$('[role="tooltip"]')), "focus returned by a closing menu shows no tooltip");
+  // The pointer jumps off the control and stops: no further move tells the tooltip to close.
+  await hover("Rename…", "game text editor");
+  await page.mouse.move(4, 940);
+  await page.waitForSelector('[role="tooltip"]', { hidden: true, timeout: 3000 });
+  check(true, "a tooltip closes when the pointer jumps away and stops");
   await hover("Rename…", "game text editor");
   await page.click("#cups-source");
   await page.waitForSelector('[role="listbox"]');
