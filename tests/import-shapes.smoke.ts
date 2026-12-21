@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { parseU8, findFile } from "../web/js/formats/u8.js";
 import { yaz0Decompress } from "../web/js/formats/yaz0.js";
-import { parseBRRES } from "../web/js/formats/brres.js";
+import { evalTrack, parseBRRES } from "../web/js/formats/brres.js";
 import { import3DModel } from "../src/model-operations.ts";
 
 const game = process.env.MKWII_GAME_DIR;
@@ -50,13 +50,13 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
   const binary = readFileSync(jsonPath.replace(/\.json$/, ".bin"));
   const vertex = (id: number) => binary.readFloatLE(binary.readUInt32BE(16 + id * 8));
   if (Math.abs(vertex(target.dataBufferId) - vertex(base.dataBufferId)) < 1) throw new Error("Morph target vertices equal the base mesh");
-  const shp = Buffer.from(converted), start = shp.indexOf("SHP0");
-  const frames = shp.readUInt16BE(start + 0x24);
-  if (shp.readUInt32BE(start + 8) !== 4 || frames < 60) throw new Error("SHP0 version or duration is wrong");
-  const group = start + shp.readUInt32BE(start + 0x10), controller = group + shp.readUInt32BE(group + 0x18 + 12);
-  if (shp.readUInt16BE(controller + 10) !== 1) throw new Error("SHP0 controller is missing a morph track");
-  const pointer = controller + 0x14, curve = pointer + shp.readInt32BE(pointer);
-  if (shp.readUInt16BE(curve) !== frames + 1 || shp.readFloatBE(curve + 8 + Math.round(frames / 2) * 12 + 4) < 0.99) throw new Error("SHP0 morph curve is wrong");
+  const [shape] = [...parsed.shp.values()] as any[];
+  if (parsed.shp.size !== 1 || shape.legacy || shape.frames < 60) throw new Error("SHP0 layout or duration is wrong");
+  // The game adds up the base and the target: the base has the weight the target leaves.
+  const targets = shape.entries.get(base.name)?.targets || [], weight = (name: string, frame: number) => evalTrack(targets.find((entry: any) => entry.name === name).track, frame);
+  if (targets.length !== 2) throw new Error("SHP0 controller is missing a morph track");
+  for (const [frame, wide] of [[0, 0], [Math.round(shape.frames / 2), 1], [shape.frames, 0]])
+    if (Math.abs(weight(target.name, frame) - wide) > .01 || Math.abs(weight(base.name, frame) - (1 - wide)) > .01) throw new Error(`SHP0 morph curve is wrong at frame ${frame}`);
   console.log("ok shape key mesh and SHP0 imported");
 } finally {
   if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe temporary cleanup path");

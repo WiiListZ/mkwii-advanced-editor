@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 // @ts-ignore Shared reader used by the editor.
-import { parseBRRES, evalTrack } from "../web/js/formats/brres.js";
+import { parseBRRES, evalTrack, signedNormalArrays } from "../web/js/formats/brres.js";
 
 export type ImportedAnimation = {
   name: string;
@@ -54,6 +54,49 @@ function packBuffers(buffers: Uint8Array[]) {
   return out;
 }
 
+/**
+ * The same rotations with each angle as near as it can be to the frame before. A matrix gives angles
+ * between -180 and 180, and two sets of them for one rotation: taken frame by frame they jump, and the
+ * game would turn the bone all the way round between two frames.
+ */
+export function continuousAngles(frames: number[][]) {
+  const near = (value: number, to: number) => value + Math.round((to - value) / 360) * 360;
+  let last: number[] | null = null;
+  return frames.map((values) => {
+    const angles = values.slice(3, 6);
+    if (last) {
+      const previous = last;
+      const ways = [angles, [angles[0] + 180, 180 - angles[1], angles[2] + 180]].map((way) => way.map((value, i) => near(value, previous[i])));
+      const distance = (way: number[]) => way.reduce((sum, value, i) => sum + Math.abs(value - previous[i]), 0);
+      last = distance(ways[1]) < distance(ways[0]) - 1e-6 ? ways[1] : ways[0];
+    } else last = angles;
+    return [...values.slice(0, 3), ...last, ...values.slice(6)];
+  });
+}
+
+/**
+ * The keyframes (frame, value, slope) that redraw a sampled curve within `tolerance`. One key per frame
+ * on every track of a detailed skeleton would take tens of megabytes, more than a BRRES can hold.
+ */
+export function reduceKeys(samples: number[], tolerance: number): [number, number, number][] {
+  const end = samples.length - 1;
+  const slope = (f: number) => end ? (samples[Math.min(end, f + 1)] - samples[Math.max(0, f - 1)]) / (f > 0 && f < end ? 2 : 1) : 0;
+  const kept = new Set([0, end]), open: [number, number][] = [[0, end]];
+  while (open.length) {
+    const [a, b] = open.pop()!, span = b - a;
+    if (span < 2) continue;
+    const va = samples[a], vb = samples[b], sa = slope(a) * span, sb = slope(b) * span;
+    let worst = tolerance, at = -1;
+    for (let f = a + 1; f < b; f++) {
+      const t = (f - a) / span, t2 = t * t, t3 = t2 * t;
+      const error = Math.abs((2 * t3 - 3 * t2 + 1) * va + (t3 - 2 * t2 + t) * sa + (3 * t2 - 2 * t3) * vb + (t3 - t2) * sb - samples[f]);
+      if (error > worst) { worst = error; at = f; }
+    }
+    if (at >= 0) { kept.add(at); open.push([a, at], [at, b]); }
+  }
+  return [...kept].sort((a, b) => a - b).map((f) => [f, samples[f], slope(f)]);
+}
+
 const flags = ((1 << 0) | (1 << 22) | (1 << 23) | (1 << 24) | (3 << 25) | (3 << 27) | (3 << 30)) >>> 0;
 
 /** Removes one CHR0 animation from a BRRES, rebuilding only the archive container (wszst). */
@@ -80,6 +123,60 @@ export async function removeCHR0(brres: Uint8Array, name: string, dir: string) {
   return result;
 }
 
+/**
+ * The conversion tools work out again, from where the bones are now, the matrices that tell where they
+ * were when the vertices were bound to them. For a model moved by its bones that is another place, and
+ * its vertices would be moved twice: the matrices the bones had are written back into `data`. So are the
+ * ones that tell where they are, which the tools round. before: the file they were given, parsed.
+ */
+export function keepBindMatrices(before: any, data: Uint8Array) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  for (const model of parseBRRES(data).models) {
+    const old = new Map<string, any>(before.models.find((entry: any) => entry.name === model.name)?.bones.map((bone: any) => [bone.name, bone]));
+    for (const bone of model.bones) {
+      const own = old.get(bone.name);
+      if (!own || ["scale", "rot", "trans"].some((key) => own[key].some((value: number, i: number) => Math.abs(value - bone[key][i]) > Math.max(1e-3, Math.abs(value) * 1e-4)))) continue;
+      own.world.forEach((value: number, i: number) => view.setFloat32(bone.offset + 0x70 + i * 4, value));
+      own.inverse.forEach((value: number, i: number) => view.setFloat32(bone.offset + 0xa0 + i * 4, value));
+    }
+  }
+  return data;
+}
+
+/**
+ * A BRRES as RiiStudio's JSON (its buffers go in a .bin beside jsonPath).
+ *
+ * RiiStudio reads as many matrices as the faces use, but numbers them as if it had read them all: once an
+ * animated model was deleted, or a piece of one, the faces of the others would follow the wrong bones or
+ * none. Its list is made again from the file, with the ones in use only.
+ */
+export async function readWithRiiStudio(exe: string, source: string, jsonPath: string, dir: string) {
+  // Unsigned normals (a flat road converted from OBJ) are refused: the same values, signed.
+  const signed = signedNormalArrays(new Uint8Array(await readFile(source)));
+  if (signed) await writeFile(source, signed);
+  await run(exe, dir, "brres-to-json", source, jsonPath);
+  const data = JSON.parse(await readFile(jsonPath, "utf8"));
+  let file: any = null;
+  for (const model of data.models) {
+    const primitives = model.meshes.flatMap((mesh: any) => mesh.mprims);
+    const used: number[] = [...new Set<number>([...model.meshes.map((mesh: any) => mesh.current_matrix), ...primitives.flatMap((primitive: any) => primitive.matrices)])].filter((id) => id >= 0).sort((a, b) => a - b);
+    if (!used.length || used.at(-1)! < model.matrices.length) continue;
+    file ||= parseBRRES(new Uint8Array(await readFile(source)));
+    const own = file.models.find((entry: any) => entry.name === model.name);
+    const bone = (id: number) => {
+      const index = own?.boneMatrix.get(id) ?? own?.envBone.get(id);
+      if (index === undefined) throw new Error(`The bones of model ${model.name} could not be read`);
+      return index;
+    };
+    model.matrices = used.map((id) => ({ weights: own?.weights.has(id)
+      ? own.weights.get(id).map((entry: any) => ({ bone_id: bone(entry.id), weight: entry.w })) : [{ bone_id: bone(id), weight: 1 }] }));
+    const place = new Map(used.map((id, index) => [id, index])), next = (id: number) => place.get(id) ?? id;
+    for (const mesh of model.meshes) mesh.current_matrix = next(mesh.current_matrix);
+    for (const primitive of primitives) primitive.matrices = primitive.matrices.map(next);
+  }
+  return data;
+}
+
 /** Adds sampled Blender bone transforms as CHR0 animations (one per entry) inside a course BRRES. */
 export async function attachCHR0(brres: Uint8Array, animations: ImportedAnimation | ImportedAnimation[], dir: string) {
   const exe = rszstPath();
@@ -104,38 +201,38 @@ export async function attachCHR0(brres: Uint8Array, animations: ImportedAnimatio
     convertible = join(dir, "without-original-chr.brres");
     await run(wszst, dir, "CREATE", "--brres", stripped, "--dest", convertible);
   }
-  await run(exe, dir, "brres-to-json", convertible, jsonPath);
-  const data = JSON.parse(await readFile(jsonPath, "utf8"));
+  const data = await readWithRiiStudio(exe, convertible, jsonPath, dir);
   const bufferPath = join(dir, "animated.bin"), buffers = unpackBuffers(new Uint8Array(await readFile(bufferPath)));
   const added: { name: string; frames: number; nodes: any[] }[] = [];
   for (const animation of list) {
     const tracks: any[] = [], nodes: any[] = [];
+    // Positions are kept to a small part of the skeleton's own size, whatever unit it is in.
+    let reach = 0;
+    for (const { frames } of Object.values(animation.bones)) for (const values of frames) for (let i = 6; i < 9; i++) reach = Math.max(reach, Math.abs(values[i]));
+    const tolerances = [.0005, .05, Math.max(1e-6, reach * 1e-4)];
     for (const [sourceName, boneData] of Object.entries(animation.bones)) {
       const normalized = sourceName.replace(/\.(\d+)/g, "_$1");
       const candidates = model.bones.filter((b: any) => b.name === normalized);
       if (candidates.length !== 1) throw new Error(`Imported animation bone ${sourceName} cannot be matched to one model bone`);
       const bone = candidates[0];
       if (boneData.frames.length !== animation.frames + 1) throw new Error(`Invalid frame count for bone ${sourceName}`);
+      boneData.frames.forEach((values, frame) => { if (values.length !== 9 || !values.every(Number.isFinite)) throw new Error(`Invalid transform for ${sourceName}, frame ${frame}`); });
+      const frames = continuousAngles(boneData.frames);
       const indices = Array.from({ length: 9 }, (_, axis) => {
-        const bytes = new Uint8Array(boneData.frames.length * 24), view = new DataView(bytes.buffer);
-        boneData.frames.forEach((values, frame) => {
-          if (values.length !== 9 || !values.every(Number.isFinite)) throw new Error(`Invalid transform for ${sourceName}, frame ${frame}`);
-          const value = values[axis];
-          const previous = boneData.frames[Math.max(0, frame - 1)][axis];
-          const next = boneData.frames[Math.min(animation.frames, frame + 1)][axis];
-          view.setFloat64(frame * 24, frame, true);
-          view.setFloat64(frame * 24 + 8, value, true);
-          view.setFloat64(frame * 24 + 16, (next - previous) / (frame ? frame === animation.frames ? 1 : 2 : 1), true);
-        });
+        const keys = reduceKeys(frames.map((values) => values[axis]), tolerances[Math.floor(axis / 3)]);
+        const bytes = new Uint8Array(keys.length * 24), view = new DataView(bytes.buffer);
+        keys.forEach((key, i) => key.forEach((value, part) => view.setFloat64(i * 24 + part * 8, value, true)));
         const framesDataBufferId = buffers.push(bytes) - 1;
-        tracks.push({ quant: "Track96", scale: 1, offset: 0, framesDataBufferId, numKeyFrames: boneData.frames.length });
+        tracks.push({ quant: "Track96", scale: 1, offset: 0, framesDataBufferId, numKeyFrames: keys.length });
         return tracks.length - 1;
       });
       nodes.push({ name: bone.name, flags, tracks: indices });
     }
     if (!nodes.length) throw new Error("Animated model has no bones");
-    let chrName = `${animation.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 24) || "Imported"}_CHR`;
-    for (let i = 1; before.chr.has(chrName) || data.chrs.some((c: any) => c.name === chrName); i++) chrName = `${animation.name.slice(0, 20)}_${i}_CHR`;
+    // "Rig|Walk" is the animation "Walk" of that rig.
+    const baseName = (animation.name.split("|").pop() || "").replace(/[^a-zA-Z0-9_-]/g, "_") || "Imported";
+    let chrName = `${baseName.slice(0, 24)}_CHR`;
+    for (let i = 1; before.chr.has(chrName) || data.chrs.some((c: any) => c.name === chrName); i++) chrName = `${baseName.slice(0, 20)}_${i}_CHR`;
     data.chrs.push({ name: chrName, sourcePath: "", frameDuration: animation.frames, wrapMode: 1, scaleRule: 0, nodes, tracks });
     added.push({ name: chrName, frames: animation.frames, nodes });
   }
@@ -150,7 +247,7 @@ export async function attachCHR0(brres: Uint8Array, animations: ImportedAnimatio
     resultPath = join(dir, "animated-preserved.brres");
     await run(wszst, dir, "CREATE", "--brres", extracted, "--dest", resultPath);
   }
-  const result = new Uint8Array(await readFile(resultPath));
+  const result = keepBindMatrices(before, new Uint8Array(await readFile(resultPath)));
   const after = parseBRRES(result), next = after.models.find((m: any) => m.name === model.name);
   if (!next || next.objects.length !== model.objects.length || after.textures.size !== before.textures.size || [...before.chr.keys()].some((name) => !after.chr.has(name)))
     throw new Error("The saved BRRES did not preserve the model and CHR0 animations");

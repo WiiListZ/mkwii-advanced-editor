@@ -1,5 +1,5 @@
 // Writers of the NW4R animations an editor can change keyframe by keyframe: CHR0 (bones), SRT0
-// (texture matrices), CLR0 (material colours) and VIS0 (bone visibility), plus the VIS0 reader.
+// (texture matrices), CLR0 (material colours) and VIS0 (bone visibility), plus the VIS0 reader, and of SHP0.
 // Each takes what parseBRRES gives (tracks are { const }, { keys: [{ f, v, t }] } or { linear })
 // and writes a complete resource with its own names; keyframes are written as floats (I12).
 import { aligned, groupSize, isConst, constValue, keysSize, StringPool, trackKeys, writeGroup, writeKeys, bytes } from './nw4r.js';
@@ -13,10 +13,12 @@ const header = (out, magic, version) => {
 const sameTrack = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ---- CHR0 ------------------------------------------------------------------------------------
-// Bone entry code: bit 0 always; 1 identity; 2 rotation and translation zero; 3 scale one; 4-6
-// scale/rotation/translation the same on every axis; 7-12 model and compensation options (kept);
-// 13-21 fixed X/Y/Z of scale, rotation, translation; 22-24 has scale/rotation/translation;
-// 25-26, 27-29, 30-31 keyframe formats (3 = I12).
+// Bone entry code: bit 0 always; 1 identity; 2 rotation and translation zero; 3 scale one; 4 scale
+// the same on every axis (a single track); 5 rotation zero; 6 translation zero; 7-12 model and
+// compensation options (kept); 13-21 fixed X/Y/Z of scale, rotation, translation; 22-24 has
+// scale/rotation/translation; 25-26, 27-29, 30-31 keyframe formats (3 = I12). What is absent counts
+// as fixed. Only the scale can have one track for its three axes: with bit 5 or 6 set the game
+// does not read that track, and the model disappears.
 export function writeCHR0(anim) {
   const frames = anim.frames | 0;
   if (frames < 1 || frames > 65535) throw new Error('A CHR0 needs 1 to 65535 frames');
@@ -25,19 +27,21 @@ export function writeCHR0(anim) {
   const plan = bones.map(([name, bone]) => {
     let code = ((bone.code ?? 1) & 0x1F81) | 1; // keep bit 0 and the model/compensation options
     const values = [];
-    const comp = (tracks, isoBit, fixedBit, hasBit, fmtShift) => {
-      if (!tracks) return;
-      code |= 1 << hasBit; code |= 3 << fmtShift;
-      const iso = tracks.every((t) => sameTrack(t, tracks[0]));
-      if (iso) code |= 1 << isoBit;
-      (iso ? [tracks[0]] : tracks).forEach((t, i) => {
+    const comp = (tracks, fixedBit, hasBit, fmtShift, uniform = false) => {
+      if (!tracks) { code |= 7 << fixedBit; return; }
+      code |= 1 << hasBit;
+      if (!tracks.every(isConst)) code |= 3 << fmtShift;
+      if (uniform) code |= 0x10;
+      (uniform ? [tracks[0]] : tracks).forEach((t, i) => {
         const fixed = isConst(t);
-        if (fixed) code |= 1 << (fixedBit + i);
+        if (fixed) code |= (uniform ? 7 : 1 << i) << fixedBit;
         values.push(fixed ? { fixed: constValue(t, 0) } : { keys: trackKeys(t) });
       });
     };
-    comp(bone.scale, 4, 13, 22, 25); comp(bone.rot, 5, 16, 23, 27); comp(bone.trans, 6, 19, 24, 30);
-    if (!bone.scale) code |= 0x8;
+    comp(bone.scale, 13, 22, 25, !!bone.scale && bone.scale.every((t) => sameTrack(t, bone.scale[0]))); comp(bone.rot, 16, 23, 27); comp(bone.trans, 19, 24, 30);
+    if (!bone.scale) code |= 0x18;
+    if (!bone.rot) code |= 0x20;
+    if (!bone.trans) code |= 0x40;
     if (!bone.rot && !bone.trans) code |= 0x4;
     if (!bone.scale && !bone.rot && !bone.trans) code |= 0x2;
     return { name, code: code >>> 0, values };
@@ -63,10 +67,50 @@ export function writeCHR0(anim) {
   return out;
 }
 
+// ---- SHP0 ------------------------------------------------------------------------------------
+// Vertex arrays taken over by a mix of others: entries, base array name → { flags, targets: [{ name,
+// track }] }. Flags: bit 0 always, 1 positions, 2 normals, 3 colours. The game adds up the targets, each
+// by its weight; the base counts only when it is one of them. Names are found by their place in a table,
+// counted from its start; keyframe offsets are relative to the offset field itself.
+export function writeSHP0(anim) {
+  const frames = anim.frames | 0;
+  if (frames < 1 || frames > 65535) throw new Error('An SHP0 needs 1 to 65535 frames');
+  const names = new StringPool(), entries = [...anim.entries], shapes = [];
+  names.add(anim.name);
+  const index = (name) => { names.add(name); if (!shapes.includes(name)) shapes.push(name); return shapes.indexOf(name); };
+  const plan = entries.map(([name, entry]) => {
+    if (!entry.targets.length || entry.targets.length > 32) throw new Error(`${name} needs 1 to 32 shapes`);
+    return { name, base: index(name), flags: (entry.flags ?? 2) | 1, targets: entry.targets.map((target) => ({ shape: index(target.name),
+      ...(isConst(target.track) ? { fixed: constValue(target.track, 0) } : { keys: trackKeys(target.track) }) })) };
+  });
+  const group = 0x2C;
+  let cursor = group + groupSize(plan.length);
+  for (const p of plan) { p.at = cursor; p.list = cursor + 20 + p.targets.length * 4; cursor = aligned(p.list + p.targets.length * 2); }
+  for (const p of plan) for (const target of p.targets) if (target.keys) { target.at = cursor; cursor += keysSize(target.keys); }
+  cursor = names.layout(cursor);
+  const table = cursor, out = finish(cursor + shapes.length * 4), v = header(out, 'SHP0', 4);
+  v.setInt32(0x10, group); v.setInt32(0x14, table); v.setInt32(0x1C, names.at(anim.name));
+  v.setUint16(0x24, frames); v.setUint16(0x26, shapes.length); v.setUint32(0x28, anim.loop === false ? 0 : 1);
+  writeGroup(v, group, plan.map((p) => ({ name: p.name, offset: p.at })), (n) => names.at(n));
+  for (const p of plan) {
+    v.setUint32(p.at, p.flags); v.setInt32(p.at + 4, names.at(p.name) - p.at); v.setUint16(p.at + 8, p.base); v.setUint16(p.at + 10, p.targets.length);
+    v.setUint32(p.at + 12, p.targets.reduce((mask, target, i) => target.keys ? mask : (mask | (1 << i)) >>> 0, 0)); v.setInt32(p.at + 16, p.list - p.at);
+    p.targets.forEach((target, i) => {
+      const field = p.at + 20 + i * 4;
+      v.setUint16(p.list + i * 2, target.shape);
+      if (target.keys) { v.setInt32(field, target.at - field); writeKeys(v, target.at, target.keys); }
+      else v.setFloat32(field, target.fixed);
+    });
+  }
+  shapes.forEach((name, i) => v.setInt32(table + i * 4, names.at(name) - table));
+  names.write(out);
+  return out;
+}
+
 // ---- SRT0 ------------------------------------------------------------------------------------
 // Texture entry code: bit 0 always; 1 scale one; 2 rotation zero; 3 translation zero; 4 scale the
-// same on both axes; 5-6 fixed scale X/Y; 7 fixed rotation; 8-9 fixed translation X/Y. Keyframe
-// offsets are relative to the offset field itself.
+// same on both axes; 5-6 fixed scale X/Y; 7 fixed rotation; 8-9 fixed translation X/Y. What is
+// absent counts as fixed, and a scale of one as the same on both axes. Keyframe offsets are relative to the offset field itself.
 export function writeSRT0(anim) {
   const frames = anim.frames | 0;
   if (frames < 1 || frames > 65535) throw new Error('An SRT0 needs 1 to 65535 frames');
@@ -77,11 +121,11 @@ export function writeSRT0(anim) {
     let code = 1;
     const values = [];
     const add = (t, fixedBit) => { const fixed = isConst(t); if (fixed) code |= 1 << fixedBit; values.push(fixed ? { fixed: constValue(t, 0) } : { keys: trackKeys(t) }); };
-    if (!tex.scale) code |= 0x2;
+    if (!tex.scale) code |= 0x72;
     else if (sameTrack(tex.scale[0], tex.scale[1])) { code |= 0x10; add(tex.scale[0], 5); if (code & 0x20) code |= 0x40; }
     else { add(tex.scale[0], 5); add(tex.scale[1], 6); }
-    if (!tex.rot) code |= 0x4; else add(tex.rot, 7);
-    if (!tex.trans) code |= 0x8; else { add(tex.trans[0], 8); add(tex.trans[1], 9); }
+    if (!tex.rot) code |= 0x84; else add(tex.rot, 7);
+    if (!tex.trans) code |= 0x308; else { add(tex.trans[0], 8); add(tex.trans[1], 9); }
     return { index: tex.index, code, values };
   }) }));
   const group = 0x2C;

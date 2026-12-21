@@ -46,7 +46,7 @@ await Bun.write(xml, `<?xml version="1.0" encoding="UTF-8"?>
 </wiidisc>
 `);
 const settings = mkdtempSync(join(tmpdir(), "mkwii-riivo-shots-settings-"));
-await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, workspace: files }));
+await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false, workspace: files }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 try {

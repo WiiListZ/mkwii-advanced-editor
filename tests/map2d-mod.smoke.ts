@@ -20,7 +20,7 @@ try {
     worker.postMessage({ type: "start", token: "map2d-mod", settingsDir: temp });
   });
   browser = await puppeteer.launch({
-    executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
     headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1600,950"],
   });
   const page = await browser.newPage();

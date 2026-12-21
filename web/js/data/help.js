@@ -302,6 +302,7 @@ export const SETTINGS_HELP = {
   animations: { label: 'Play animations', help: 'Water, flags, enemies and item boxes move like in the game. Turn off to save battery or to keep the view still.' },
   showLabels: { label: 'Name labels', help: 'Shows the name above objects that have no recognisable model.' },
   showEffects: { label: "Show effects", help: "Plays the particle effects (smoke, sparks, fireworks…) of the objects of the track in the 3D view, from its effect files. It is an approximate preview: the game also moves particles with curves and events that the editor does not simulate." },
+  showBloom: { label: "Show the track's glow", help: "Draws the light the game lays over the whole picture of the track (bloom), so colours look as light here as in the game. Without it the 3D view shows the plain texture colours, darker than in the game. Tools › Bloom and depth of field changes it." },
   selectionBox: { label: 'Selection box', help: 'Draws a yellow box around the selected objects and model parts. Off by default: the selection is still highlighted and shows the move arrows.' },
   showAreaVolumes: { label: 'Show area volumes', help: 'Draws transparent AREA boxes and their outlines in the 3D view. Turn off to hide unselected area volumes and reduce clutter; a selected area stays visible for editing.' },
   areaOutlinesThroughWalls: { label: 'Area outlines through walls', help: 'Draws faint AREA perimeters even behind buildings and terrain. Off by default: only perimeter segments directly visible to the camera are drawn.' },

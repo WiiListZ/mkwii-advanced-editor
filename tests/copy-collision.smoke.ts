@@ -24,7 +24,7 @@ try {
   setFilePath(tree, "course.kcl", buildKCL(Float32Array.from(tris.flat(2)), Uint16Array.from(flags)));
   const kmp = emptyKMP(); kmp.GOBJ.push(make.GOBJ(0x7ffd, [2000, 0, 0]), make.GOBJ(0x7ffe, [4000, 0, 0])); setFilePath(tree, "course.kmp", buildKMP(kmp));
   const data = buildU8(tree); await writeFile(pathA, data); await writeFile(pathB, data);
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const page = await browser.newPage(), errors: string[] = [];
   await page.setViewport({ width: 1440, height: 1000 }); page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${port}/?t=copy-collision`, { waitUntil: "networkidle0" });

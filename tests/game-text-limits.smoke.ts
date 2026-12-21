@@ -25,7 +25,7 @@ let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 const check = (ok: boolean, text: string) => { if (!ok) throw new Error(text); console.log(`ok  ${text}`); };
 try {
   const port: number = await new Promise((done) => { worker.onmessage = (e) => e.data?.type === "ready" && done(e.data.port); worker.postMessage({ type: "start", token: "limits", settingsDir: temp }); });
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const page = await browser.newPage(); await page.setViewport({ width: 1500, height: 950 });
   const errors: string[] = []; page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(`http://127.0.0.1:${port}/?t=limits`, { waitUntil: "networkidle0" });

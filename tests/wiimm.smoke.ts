@@ -22,7 +22,7 @@ try {
     worker.onmessage = (event) => event.data?.type === "ready" && resolve(event.data.port);
     worker.postMessage({ type: "start", token: "wiimm-smoke", settingsDir: temp });
   });
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
     headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const page = await browser.newPage();
   await page.goto(`http://127.0.0.1:${port}/?t=wiimm-smoke`);

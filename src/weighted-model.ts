@@ -1,6 +1,6 @@
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { rszstPath, wszstPath } from "./chr0-import.ts";
+import { keepBindMatrices, readWithRiiStudio, rszstPath, wszstPath } from "./chr0-import.ts";
 // @ts-ignore Shared JavaScript BRRES reader.
 import { parseBRRES } from "../web/js/formats/brres.js";
 
@@ -54,11 +54,92 @@ function shiftBufferIds(value: any, offset: number) {
   }
 }
 
+// Adds a bone that does nothing above the given bones of a RiiStudio model, to move them all with
+// what they carry: the animation of a skeleton writes its own bones again every frame. It comes
+// before them, since the game works out the bones in order.
+function insertParentBone(model: any, tops: number[], name: string) {
+  const at = Math.min(...tops), parent = model.bones[tops[0]].parent;
+  if (tops.some((index) => model.bones[index].parent !== parent)) throw new Error("These bones do not hang from the same one");
+  const next = (index: number) => index >= at ? index + 1 : index;
+  for (const bone of model.bones) {
+    if (bone.parent >= 0) bone.parent = next(bone.parent);
+    bone.children = bone.children.map(next);
+  }
+  for (const matrix of model.matrices) for (const weight of matrix.weights) weight.bone_id = next(weight.bone_id);
+  const children = tops.map(next);
+  for (const index of tops) model.bones[index].parent = at;
+  if (parent >= 0) {
+    const siblings = model.bones[parent].children;
+    const place = siblings.indexOf(children[0]);
+    model.bones[parent].children = siblings.filter((index: number) => !children.includes(index));
+    model.bones[parent].children.splice(Math.max(0, place), 0, at);
+  }
+  model.bones.splice(at, 0, { ...model.bones[tops[0]], name, parent, children, draw_calls: [], billboard_type: 0, display_matrix: true,
+    force_display_matrix: true, omit_from_node_mix: false, ssc: false, scale: [1, 1, 1], rotate: [0, 0, 0], translate: [0, 0, 0] });
+}
+
+// The original archive with one model taken from the file RiiStudio wrote, and the textures added with
+// it: every other resource keeps its original bytes.
+async function replaceModel(wszst: string, dir: string, original: string, merged: string, modelName: string, textures: { from: string; names: string[] } = { from: "", names: [] }) {
+  const originalDir = join(dir, "weighted-extracted-original"), mergedDir = join(dir, "weighted-extracted-merged");
+  await run(wszst, dir, "EXTRACT", original, "--dest", originalDir);
+  await run(wszst, dir, "EXTRACT", merged, "--dest", mergedDir);
+  await copyFile(join(mergedDir, "3DModels(NW4R)", modelName), join(originalDir, "3DModels(NW4R)", modelName));
+  if (textures.names.length) {
+    const textureFolder = "Textures(NW4R)";
+    const importedDir = join(dir, "weighted-extracted-imported");
+    await run(wszst, dir, "EXTRACT", textures.from, "--dest", importedDir);
+    await mkdir(join(originalDir, textureFolder), { recursive: true });
+    // The original donor TEX0 also retains its format and exact mip texels;
+    // there is no reason to re-encode its image while merging MDL0 geometry.
+    for (const name of textures.names) await copyFile(join(importedDir, textureFolder, name), join(originalDir, textureFolder, name));
+  }
+  const output = join(dir, "weighted-final.brres");
+  await run(wszst, dir, "CREATE", "--brres", originalDir, "--dest", output);
+  return keepBindMatrices(parseBRRES(new Uint8Array(await readFile(original))), new Uint8Array(await readFile(output)));
+}
+
+// Adds a bone above each of these bones of a model, for a file whose skeleton has none to be moved by
+// (imported before there was one). Nothing looks different until that bone is moved.
+export async function addParentBones(data: Uint8Array, modelName: string, bones: string[], dir: string) {
+  const rszst = rszstPath(), wszst = wszstPath();
+  if (!rszst || !wszst) throw new Error("Moving an animated model requires RiiStudio rszst.exe and Wiimm's wszst tool");
+  const source = join(dir, "parent-original.brres"), jsonPath = join(dir, "parent.json"), output = join(dir, "parent.brres");
+  await writeFile(source, data);
+  const base = await readWithRiiStudio(rszst, source, jsonPath, dir), model = base.models.find((entry: any) => entry.name === modelName);
+  if (!model) throw new Error(`Model ${modelName} not found`);
+  const used = new Set(model.bones.map((bone: any) => bone.name.toLowerCase())), added: string[] = [];
+  for (const bone of bones) {
+    const index = model.bones.findIndex((entry: any) => entry.name === bone);
+    if (index < 0) throw new Error(`Bone ${bone} not found`);
+    let name = `${bone}_Placement`;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${bone}_Placement_${n}`;
+    used.add(name.toLowerCase());
+    added.push(name);
+    insertParentBone(model, [index], name);
+  }
+  await writeFile(jsonPath, JSON.stringify(base));
+  await run(rszst, dir, "json-to-brres", jsonPath, output);
+  const result = await replaceModel(wszst, dir, source, output, modelName);
+  // Each new bone is exactly where the one above it is: RiiStudio rounds it, and far from the middle
+  // of the track that shows.
+  const view = new DataView(result.buffer, result.byteOffset, result.byteLength), made = parseBRRES(result).models.find((entry: any) => entry.name === modelName);
+  for (const bone of made?.bones || []) if (added.includes(bone.name) && bone.parent >= 0)
+    made.bones[bone.parent].world.forEach((value: number, i: number) => view.setFloat32(bone.offset + 0x70 + i * 4, value));
+  const before = parseBRRES(data), after = parseBRRES(result);
+  const old = before.models.find((entry: any) => entry.name === modelName), next = after.models.find((entry: any) => entry.name === modelName);
+  const same = (a: any, b: any) => a.name === b.name && a.triangles === b.triangles && a.posed.every((value: number, i: number) => Math.abs(value - b.posed[i]) <= Math.max(.5, Math.abs(value) * 1e-4));
+  if (!next || next.bones.length !== old.bones.length + bones.length || next.objects.length !== old.objects.length || !old.objects.every((part: any, i: number) => same(part, next.objects[i]))
+    || after.models.length !== before.models.length || after.textures.size !== before.textures.size || after.chr.size !== before.chr.size)
+    throw new Error("Preparing the skeleton to be moved changed the model");
+  return result;
+}
+
 // ABMatt converts a rigged DAE, including multiple bone weights, into a separate BRRES.
 // Merge its MDL0 data through RiiStudio and replace only the MDL0 subfile in the original
 // archive. Other animation resources and existing TEX0 files retain their original bytes.
 export async function mergeWeightedModel(original: Uint8Array, imported: Uint8Array, dir: string,
-  shapeAnimation?: ImportedShape, shapeControllers: ShapeController[] = [], sharedTextures: ReadonlySet<string> = new Set()) {
+  shapeAnimation?: ImportedShape, shapeControllers: ShapeController[] = [], sharedTextures: ReadonlySet<string> = new Set(), placement = "") {
   const rszst = rszstPath(), wszst = wszstPath();
   if (!rszst || !wszst) throw new Error("Weighted model import requires RiiStudio rszst.exe and Wiimm's wszst tool");
   const originalBRRES = join(dir, "weighted-original.brres"), importedBRRES = join(dir, "weighted-imported.brres");
@@ -66,15 +147,18 @@ export async function mergeWeightedModel(original: Uint8Array, imported: Uint8Ar
   const mergedJsonPath = join(dir, "weighted-merged.json"), mergedBRRES = join(dir, "weighted-merged.brres");
   await writeFile(originalBRRES, original);
   await writeFile(importedBRRES, imported);
-  await run(rszst, dir, "brres-to-json", originalBRRES, oldJsonPath);
-  await run(rszst, dir, "brres-to-json", importedBRRES, newJsonPath);
-  const base = JSON.parse(await readFile(oldJsonPath, "utf8")), addition = JSON.parse(await readFile(newJsonPath, "utf8"));
+  const base = await readWithRiiStudio(rszst, originalBRRES, oldJsonPath, dir), addition = await readWithRiiStudio(rszst, importedBRRES, newJsonPath, dir);
   if (!base.models.length || addition.models.length !== 1) throw new Error("Weighted model import needs a target model and one imported model");
   const model = base.models.find((entry: any) => entry.name === "course") || base.models[0], added = addition.models[0];
   // The caller may explicitly reuse textures already verified against the donor.
   // Keep the original resource and let the new material refer to its name.
   addition.textures = addition.textures.filter((texture: any) => !sharedTextures.has(texture.name));
   if (addition.textures.some((texture: any) => base.textures.some((old: any) => old.name.toLowerCase() === texture.name.toLowerCase()))) throw new Error("Imported texture name conflicts with a course texture");
+  // The bone that places the whole imported model in the track.
+  if (placement) {
+    const roots = added.bones.flatMap((bone: any, index: number) => bone.parent < 0 ? [index] : []);
+    insertParentBone(added, roots, placement);
+  }
   const boneNames = new Set(model.bones.map((bone: any) => bone.name.toLowerCase()));
   for (const bone of added.bones) {
     const stem = bone.name;
@@ -146,29 +230,14 @@ export async function mergeWeightedModel(original: Uint8Array, imported: Uint8Ar
   await writeFile(mergedJsonPath.replace(/\.json$/, ".bin"), writeBuffers([...oldBuffers, ...newBuffers]));
   await run(rszst, dir, "json-to-brres", mergedJsonPath, mergedBRRES);
 
-  const originalDir = join(dir, "weighted-extracted-original"), mergedDir = join(dir, "weighted-extracted-merged");
-  await run(wszst, dir, "EXTRACT", originalBRRES, "--dest", originalDir);
-  await run(wszst, dir, "EXTRACT", mergedBRRES, "--dest", mergedDir);
-  const modelFolder = "3DModels(NW4R)", modelName = model.name;
-  const sourceModel = join(mergedDir, modelFolder, modelName);
-  const targetModel = join(originalDir, modelFolder, modelName);
-  await copyFile(sourceModel, targetModel);
-  if (addition.textures.length) {
-    const textureFolder = "Textures(NW4R)";
-    const importedDir = join(dir, "weighted-extracted-imported");
-    await run(wszst, dir, "EXTRACT", importedBRRES, "--dest", importedDir);
-    await mkdir(join(originalDir, textureFolder), { recursive: true });
-    // The original donor TEX0 also retains its format and exact mip texels;
-    // there is no reason to re-encode its image while merging MDL0 geometry.
-    for (const texture of addition.textures) await copyFile(join(importedDir, textureFolder, texture.name), join(originalDir, textureFolder, texture.name));
-  }
-  const output = join(dir, "weighted-final.brres");
-  await run(wszst, dir, "CREATE", "--brres", originalDir, "--dest", output);
-  const result = new Uint8Array(await readFile(output)), before = parseBRRES(original), after = parseBRRES(result);
+  const shared = addition.textures.map((texture: any) => texture.name);
+  const result = await replaceModel(wszst, dir, originalBRRES, mergedBRRES, model.name, { from: importedBRRES, names: shared });
+  const before = parseBRRES(original), after = parseBRRES(result);
   const old = before.models.find((item: any) => item.name === model.name) || before.models[0];
   const next = after.models.find((item: any) => item.name === old.name);
+  // The weights the faces use: those of a model deleted earlier are still in the file, and RiiStudio leaves them out.
   if (!next || next.objects.length !== old.objects.length + added.meshes.length || next.bones.length !== old.bones.length + added.bones.length
-    || next.weights.size < old.weights.size + added.matrices.filter((entry: any) => entry.weights.length > 1).length)
+    || next.weights.size < model.matrices.filter((entry: any) => entry.weights.length > 1).length)
     throw new Error("Weighted model merge did not retain imported geometry, bones and weights");
   for (const object of old.objects) {
     const matching = next.objects.find((entry: any) => entry.name === object.name);

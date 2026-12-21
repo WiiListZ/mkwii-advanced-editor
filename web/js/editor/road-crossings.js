@@ -1,9 +1,10 @@
 // Only intersections of the actual centreline qualify for automatic bridges.
 // Nearby hairpins and overlapping grass verges are not crossings.
 export function centrelineCrossings(samples, params) {
-  const n = samples.length, skip = Math.ceil(params.roadWidth * 2.5 / params.step) + 2, out = [];
-  for (let i = 0; i < n; i++) for (let j = i + skip; j < n; j++) {
-    if (n - j + i < skip) continue;
+  // An open road (params.open) has no stretch from its last sample back to its first.
+  const n = samples.length, skip = Math.ceil(params.roadWidth * 2.5 / params.step) + 2, out = [], segments = params.open ? n - 1 : n;
+  for (let i = 0; i < segments; i++) for (let j = i + skip; j < segments; j++) {
+    if (!params.open && n - j + i < skip) continue;
     const a = samples[i], b = samples[(i + 1) % n], c = samples[j], d = samples[(j + 1) % n];
     const ax = b[0] - a[0], az = b[2] - a[2], bx = d[0] - c[0], bz = d[2] - c[2];
     const denominator = ax * bz - az * bx;

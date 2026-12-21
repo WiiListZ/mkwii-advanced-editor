@@ -49,7 +49,7 @@ if (lecodeBin && existsSync(lecodeBin)) {
   for (const f of readdirSync(join(game, "Scene", "UI"))) if (/_[A-Z]\.szs$/i.test(f)) copy(join(game, "Scene", "UI", f), join(distribution, "Scene", "UI", f));
 }
 
-await Bun.write(join(temp, "settings.json"), JSON.stringify({ tourDone: true, workspace: win32.normalize(resolve(game)), commonPath: win32.join(win32.normalize(resolve(game)), "Race", "Common.szs"), keepBackups: false }));
+await Bun.write(join(temp, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false, workspace: win32.normalize(resolve(game)), commonPath: win32.join(win32.normalize(resolve(game)), "Race", "Common.szs"), keepBackups: false }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -129,9 +129,9 @@ try {
     check(xml.includes('external="/TestCups/Tracks" disc="/Race/Course"') && !xml.includes("{$pack}"), "new mod: its Riivolution XML points at its folders");
     const made = parsePulsarConfig(new Uint8Array(readFileSync(join(root, "Binaries", "Config.pul"))));
     const texts = new Map(parseBMG(made.bmg).messages.map((m: any) => [m.id, m.text]));
-    check(made.folder === "/TestCups" && made.cupCount === 1 && made.regsMode === 1 && made.info.iconCount === 1, "new mod: Config.pul has one custom cup after the game's cups");
+    check(made.folder === "/TestCups" && made.cupCount === 2 && made.regsMode === 1, `new mod: Config.pul has one custom cup, paired with its copy, after the game's cups (${made.cupCount} cups, ${made.info.iconCount} icons)`);
     check(texts.get(0x10000) === "My Cup 1" && texts.get(0x20000) === "Sunset Raceway" && texts.has(0x2847) && texts.has(0x7e8), "new mod: names and the engine's texts are in its BMG");
-    check(new Set(made.tracks.map((t: any) => t.crc)).size === 4 && new Set(made.alphabetical).size === 4, "new mod: four tracks with their own CRC, alphabetical order complete");
+    check(made.tracks.length === 8 && new Set(made.tracks.map((t: any) => t.crc)).size === 8 && made.alphabetical.length >= 4 && new Set(made.alphabetical).size === made.alphabetical.length, "new mod: the four tracks and their copies each have their own CRC, alphabetical order complete");
     // The window now shows the mod made, and a rename opens the game text editor on its names.
     await page.waitForFunction(() => document.body.innerText.includes("TestCups (Pulsar)"), { timeout: 60000 });
     await hideToasts();
@@ -157,6 +157,7 @@ try {
     const t0 = readFileSync(join(pack, "Tracks", "0.szs")), t5 = readFileSync(join(pack, "Tracks", "5.szs"));
     modToOpen = win32.normalize(config);
     await clickIn(dialog, "Open a mod");
+    await clickIn("[role=menu]", "Config.pul or lecode");
     await page.waitForFunction(() => document.body.innerText.includes("(Pulsar)"), { timeout: 120000 });
     await settle(1500);
     await page.screenshot({ path: out("cups-pulsar.png") });
@@ -174,7 +175,7 @@ try {
       await clickIn("[role=menu]", "Track file");
     }
     await page.waitForFunction((n) => document.body.innerText.split("ready to use").length > n, { timeout: 120000 }, 4);
-    await clickIn(dialog, "Change icon");
+    await clickIn(dialog, "Change cup icon");
     await settle(800);
     await page.screenshot({ path: out("cups-pulsar-new.png") });
     console.log("cups-pulsar-new.png");
@@ -187,7 +188,8 @@ try {
 
     const after = parsePulsarConfig(new Uint8Array(readFileSync(config)));
     const names = new Map(parseBMG(after.bmg).messages.map((m: any) => [m.id, m.text]));
-    check(after.cupCount === before.cupCount + 1, `the pack has ${after.cupCount} cups`);
+    // Pulsar packs are written with an even number of cups: an odd count gets a copy of the first cup to fill the pair.
+    check(after.cupCount === before.cupCount + 1 + ((before.cupCount + 1) % 2), `the pack has ${after.cupCount} cups`);
     check(readFileSync(join(pack, "Tracks", "0.szs")).equals(t5) && readFileSync(join(pack, "Tracks", "5.szs")).equals(t0), "tracks 0 and 5 changed places");
     check(names.get(0x20000) === beforeNames.get(0x20005) && names.get(0x20005) === beforeNames.get(0x20000), "their names changed places");
     check(after.tracks[0].crc === before.tracks[5].crc && after.tracks[5].crc === before.tracks[0].crc, "their CRCs (ghost folders) changed places");
@@ -214,6 +216,7 @@ try {
     const before = parseLECode(new Uint8Array(readFileSync(bin)));
     modToOpen = win32.normalize(bin);
     await clickIn(dialog, "Open a mod");
+    await clickIn("[role=menu]", "Config.pul or lecode");
     // Opening the distribution makes it the workspace: keep the Common.szs already loaded.
     await page.waitForFunction(() => document.body.innerText.includes("Keep current Common.szs") || document.body.innerText.includes("Cup 1 of"), { timeout: 120000 });
     if (await page.evaluate(() => document.body.innerText.includes("Keep current Common.szs"))) await clickIn("[role=alertdialog]", "Keep current Common.szs");

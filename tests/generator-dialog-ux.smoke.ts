@@ -45,7 +45,7 @@ try {
   check(await dialogOpen(), "a click outside does not close the window either");
 
   await tool("Place item boxes");
-  check(await activeTab() === "4 · Race", "the item box tool opens the Race step with the item box settings");
+  check(await activeTab() === "5 · Race", "the item box tool opens the Race step with the item box settings");
   check((await toolHelp()).startsWith("Item boxes"), "the help under the drawing names the tool in use");
   await page.keyboard.press("Escape");
   check((await toolHelp()).startsWith("Edit points"), "Esc goes back to Edit points");
@@ -69,6 +69,16 @@ try {
   check(await page.$eval('[aria-label="Undo"]', (el: any) => el.disabled), "nothing to undo before any change");
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); // empty space inside the oval
   check(await page.$eval('[aria-label="Undo"]', (el: any) => el.disabled), "a click on empty space far from the road adds no point");
+  // A double-click there adds a point joined to the selected one, and Undo takes it back.
+  const points = () => canvas.evaluate((c: any) => ({ count: Number(c.dataset.pointCount), selected: Number(c.dataset.selectedIndex) }));
+  const before = await points();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { clickCount: 2 });
+  await wait(200);
+  const added = await points();
+  check(added.count === before.count + 1 && added.selected === before.selected + 1, `a double-click off the road adds a point after the selected one (${JSON.stringify([before, added])})`);
+  await page.click('[aria-label="Undo"]');
+  await wait(200);
+  check((await points()).count === before.count, "Undo takes the double-clicked point away");
 
   // Steps in the footer: Next names the step it goes to, Back returns.
   await page.click('[role="tab"]:first-child');

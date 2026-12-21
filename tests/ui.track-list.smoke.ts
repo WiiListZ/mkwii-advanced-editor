@@ -18,7 +18,7 @@ const port: number = await new Promise((resolve) => {
   worker.postMessage({ type: "start", token: "tracks-smoke", settingsDir: dir });
 });
 const browser = await puppeteer.launch({
-  executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   headless: true,
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1200,900"],
 });

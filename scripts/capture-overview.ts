@@ -11,7 +11,7 @@ const settings = mkdtempSync(join(tmpdir(), "mkwii-overview-"));
 // A few recent files of the game folder, so Home shows its list (they are only listed, not opened).
 const recent = ["Race/Course/castle_course.szs", "Race/Course/shopping_course.szs", "Race/Course/farm_course.szs", "Scene/UI/MenuSingle_E.szs"]
   .map((p) => join(game, ...p.split("/"))).filter((p) => existsSync(p));
-await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, workspace: game, recent }));
+await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false, workspace: game, recent }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 try {
@@ -37,10 +37,11 @@ try {
   await page.keyboard.press("Escape");
   await page.evaluate(() => { (window as any).app.cmd("audio"); });
   await page.waitForFunction(() => document.body.innerText.includes("Moo Moo Meadows · normal"), { timeout: 30000 });
+  await page.type('input[placeholder^="Find music"]', "Koopa Cape");
+  await page.waitForFunction(() => [...document.querySelectorAll<HTMLElement>("button")].some((button) => button.textContent?.trim().startsWith("Koopa Cape · normal")), { timeout: 30000 });
   await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("button")].find((button) => button.textContent?.trim().startsWith("Koopa Cape · normal"))?.click());
   await page.waitForFunction(() => document.body.innerText.includes("4 tracks"), { timeout: 30000 });
-  await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Separate tracks"))?.click());
-  await page.waitForFunction(() => document.body.innerText.includes("Track 4"), { timeout: 30000 });
+  await page.waitForSelector('[aria-label^="Track 4 "]', { timeout: 30000 });
   await new Promise((resolve) => setTimeout(resolve, 650));
   await page.screenshot({ path: "docs/images/audio.png" });
   console.log("Updated docs/images/welcome.png, settings.png and audio.png");

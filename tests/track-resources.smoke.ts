@@ -26,7 +26,7 @@ const before = await resourceBytes();
 await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false, workspace: root }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 const port: number = await new Promise((r) => { worker.onmessage = (e) => e.data?.type === "ready" && r(e.data.port); worker.postMessage({ type: "start", token: "res", settingsDir: settings }); });
-const browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], protocolTimeout: 240000 });
+const browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], protocolTimeout: 240000 });
 const errors: string[] = [];
 const click = (page: any, text: string, selector = "button") => page.evaluate((t: string, s: string) => {
   const el = [...document.querySelectorAll<HTMLElement>(s)].find((x) => x.textContent?.trim() === t);

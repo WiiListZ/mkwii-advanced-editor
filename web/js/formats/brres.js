@@ -4,6 +4,7 @@
 import { parseGXMaterial } from './gx.js';
 import { readPAT0 } from './pat0.js';
 import { readVIS0 } from './anim-write.js';
+import { boneWorlds, invert34, point34, posedPositions, vertexMatrix } from './model-pose.js';
 
 class View {
   constructor(data) {
@@ -43,7 +44,7 @@ export function parseBRRES(data) {
   if (!isBRRES(data)) throw new Error('Not a BRRES file');
   const r = new View(data);
   const root = r.u16(0x0C) + 8;
-  const out = { models: [], textures: new Map(), palettes: new Map(), chr: new Map(), srt: new Map(), pat: new Map(), clr: new Map(), vis: new Map() };
+  const out = { models: [], textures: new Map(), palettes: new Map(), chr: new Map(), srt: new Map(), pat: new Map(), clr: new Map(), vis: new Map(), shp: new Map() };
   for (const folder of r.group(root)) {
     const items = r.group(folder.offset);
     for (const it of items) {
@@ -56,13 +57,28 @@ export function parseBRRES(data) {
         else if (magic === 'SRT0') out.srt.set(it.name, parseSRT0(r, it.offset, it.name));
         else if (magic === 'PAT0') out.pat.set(it.name, readPAT0(data, it.offset, it.name));
         else if (magic === 'CLR0') out.clr.set(it.name, parseCLR0(r, it.offset, it.name));
+        else if (magic === 'SHP0') out.shp.set(it.name, parseSHP0(r, it.offset, it.name));
         else if (magic === 'VIS0') out.vis.set(it.name, readVIS0(data, it.offset, it.name));
       } catch (e) {
         console.warn(`BRRES: could not read ${folder.name}/${it.name}: ${e.message}`);
       }
     }
   }
+  const animations = [...out.chr.values()];
+  for (const model of out.models) addPose(model, animations);
   return out;
+}
+
+// model.pose: the matrix of every bone at the first frame of the file's animations; part.posed: the
+// corners of a polygon there. Worked out when first asked for.
+function addPose(model, animations) {
+  let worlds = null;
+  const pose = () => (worlds ||= boneWorlds(model, animations, evalTrack));
+  Object.defineProperty(model, 'pose', { get: pose, configurable: true });
+  for (const part of model.objects) {
+    let posed = null;
+    Object.defineProperty(part, 'posed', { get: () => (posed ||= posedPositions(model, part, pose())), configurable: true });
+  }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -397,7 +413,8 @@ function parsePolygon(r, o, name, model) {
     }
     mtx[k] = v.mtx;
   }
-  return { name, matrixId, displayList: { offset: primStart, size: primSize }, positions, positionIds, normals, colors, uvs, uvIds, uvArrayIds: ids.uv, mtx, triangles: n / 3,
+  return { name, matrixId, displayList: { offset: primStart, size: primSize,
+      stride: attrs.reduce((sum, a) => sum + (a.type === 1 ? 1 : (a.type === 2 ? 1 : 2) * (a.kind === 'nrm' && nbt3 ? 3 : 1)), 0) }, positions, positionIds, normals, colors, uvs, uvIds, uvArrayIds: ids.uv, mtx, triangles: n / 3,
     positionArrayId: ids.pos, positionIndices: [...new Set(verts.map((v) => v.pos).filter((i) => i >= 0 && i < (posArr?.count ?? 0)))] };
 }
 
@@ -421,6 +438,7 @@ export function polygonPieces(part) {
 
 // Builds the pieces of a polygon from a triangle -> piece table (current positions).
 function piecesFromGroups(part, groups) {
+  const positions = part.posed || part.positions;
   const byGroup = new Map();
   for (let t = 0; t < part.triangles; t++) {
     let piece = byGroup.get(groups[t]);
@@ -430,7 +448,7 @@ function piecesFromGroups(part, groups) {
       piece.vertexIndices.push(t * 3 + k);
       piece.positionIndices.add(part.positionIds[t * 3 + k]);
       for (let axis = 0; axis < 3; axis++) {
-        const value = part.positions[t * 9 + k * 3 + axis];
+        const value = positions[t * 9 + k * 3 + axis];
         piece.min[axis] = Math.min(piece.min[axis], value);
         piece.max[axis] = Math.max(piece.max[axis], value);
       }
@@ -443,6 +461,7 @@ function piecesFromGroups(part, groups) {
 }
 
 function splitPolygonPieces(part) {
+  const positions = part.posed || part.positions;
   const count = part.triangles;
   const parent = Int32Array.from({ length: count }, (_, i) => i);
   const root = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
@@ -450,7 +469,7 @@ function splitPolygonPieces(part) {
   const byPosition = new Map();
   for (let t = 0; t < count; t++) for (let k = 0; k < 3; k++) {
     const at = t * 9 + k * 3;
-    const key = `${Math.round(part.positions[at] * 100)},${Math.round(part.positions[at + 1] * 100)},${Math.round(part.positions[at + 2] * 100)}`;
+    const key = `${Math.round(positions[at] * 100)},${Math.round(positions[at + 1] * 100)},${Math.round(positions[at + 2] * 100)}`;
     const other = byPosition.get(key);
     if (other === undefined) byPosition.set(key, t);
     else join(t, other);
@@ -462,7 +481,7 @@ function splitPolygonPieces(part) {
     if (!c) { c = { triangles: [], min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] }; connected.set(id, c); }
     c.triangles.push(t);
     for (let k = 0; k < 3; k++) for (let axis = 0; axis < 3; axis++) {
-      const value = part.positions[t * 9 + k * 3 + axis];
+      const value = positions[t * 9 + k * 3 + axis];
       c.min[axis] = Math.min(c.min[axis], value);
       c.max[axis] = Math.max(c.max[axis], value);
     }
@@ -502,57 +521,70 @@ function splitPolygonPieces(part) {
 // Rewrite selected MDL0 positions in place without changing its layout, materials or textures.
 // Indexed position arrays can be shared; refuse an edit that would alter another polygon.
 function rewriteBRRESPartPositions(data, modelName, partIndex, positionIndices, rewrite, allowedPartIndices = []) {
+  return rewriteBRRESPartsPositions(data, modelName, [{ partIndex, positionIndices }], rewrite, allowedPartIndices);
+}
+
+// The same for several polygons of a model at once ([{ partIndex, positionIndices }]): the file is
+// read and copied once, however many polygons move (a road or an imported model has many).
+function rewriteBRRESPartsPositions(data, modelName, jobs, rewrite, allowedPartIndices = []) {
   const parsed = parseBRRES(data);
   const model = parsed.models.find((m) => m.name === modelName);
-  const part = model?.objects[partIndex];
-  if (!part?.triangles) throw new Error('Model part not found');
-  const array = model.arrays.pos.get(part.positionArrayId);
-  if (!array || array.comp !== 1 || array.fmt > 4) throw new Error('This model part has no editable XYZ position array');
-  const validIndices = new Set(part.positionIndices);
-  const used = new Set(positionIndices ?? part.positionIndices);
-  if (!used.size) throw new Error('This model part has no editable vertices');
-  if ([...used].some((id) => !validIndices.has(id))) throw new Error('Invalid model piece vertices');
-  for (let i = 0; i < model.objects.length; i++) {
-    if (i === partIndex || allowedPartIndices.includes(i)) continue;
-    const other = model.objects[i];
-    if (other.positionArrayId === part.positionArrayId && other.positionIndices?.some((id) => used.has(id)))
-      throw new Error('This part shares vertices with another part and cannot be edited independently');
-  }
   const out = data.slice();
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  const scale = 2 ** array.div;
   const limits = [[0, 255], [-128, 127], [0, 65535], [-32768, 32767]];
-  for (const id of used) {
-    const value = rewrite(Array.from(array.data.subarray(id * 3, id * 3 + 3)), id, model, part);
-    if (!Array.isArray(value) || value.length !== 3 || !value.every(Number.isFinite)) throw new Error('Invalid transformed model position');
-    for (let c = 0; c < 3; c++) {
-      const at = array.offset + id * array.stride + c * COMP_SIZE[array.fmt];
-      if (array.fmt === 4) view.setFloat32(at, value[c]);
-      else {
-        const packed = Math.round(value[c] * scale);
-        if (!Number.isFinite(packed) || packed < limits[array.fmt][0] || packed > limits[array.fmt][1])
-          throw new Error('Transform exceeds the position range of this BRRES part');
-        if (array.fmt === 0) view.setUint8(at, packed);
-        else if (array.fmt === 1) view.setInt8(at, packed);
-        else if (array.fmt === 2) view.setUint16(at, packed);
-        else view.setInt16(at, packed);
+  const touched = new Map(), moved = [];
+  for (const { partIndex, positionIndices } of jobs) {
+    const part = model?.objects[partIndex];
+    if (!part?.triangles) throw new Error('Model part not found');
+    const array = model.arrays.pos.get(part.positionArrayId);
+    if (!array || array.comp !== 1 || array.fmt > 4) throw new Error('This model part has no editable XYZ position array');
+    const validIndices = new Set(part.positionIndices);
+    const used = new Set(positionIndices ?? part.positionIndices);
+    if (!used.size) throw new Error('This model part has no editable vertices');
+    if ([...used].some((id) => !validIndices.has(id))) throw new Error('Invalid model piece vertices');
+    for (let i = 0; i < model.objects.length; i++) {
+      if (i === partIndex || allowedPartIndices.includes(i)) continue;
+      const other = model.objects[i];
+      if (other.positionArrayId === part.positionArrayId && other.positionIndices?.some((id) => used.has(id)))
+        throw new Error('This part shares vertices with another part and cannot be edited independently');
+    }
+    const scale = 2 ** array.div;
+    for (const id of used) {
+      const value = rewrite(Array.from(array.data.subarray(id * 3, id * 3 + 3)), id, model, part);
+      if (!Array.isArray(value) || value.length !== 3 || !value.every(Number.isFinite)) throw new Error('Invalid transformed model position');
+      for (let c = 0; c < 3; c++) {
+        const at = array.offset + id * array.stride + c * COMP_SIZE[array.fmt];
+        if (array.fmt === 4) view.setFloat32(at, value[c]);
+        else {
+          const packed = Math.round(value[c] * scale);
+          if (!Number.isFinite(packed) || packed < limits[array.fmt][0] || packed > limits[array.fmt][1])
+            throw new Error('Transform exceeds the position range of this BRRES part');
+          if (array.fmt === 0) view.setUint8(at, packed);
+          else if (array.fmt === 1) view.setInt8(at, packed);
+          else if (array.fmt === 2) view.setUint16(at, packed);
+          else view.setInt16(at, packed);
+        }
       }
     }
+    touched.set(part.positionArrayId, array);
+    moved.push({ array, used });
   }
   // Update the vertex-buffer bounds and conservatively expand the model bounds.
   const movedReader = new View(out);
-  const actual = (id, c) => readComp(movedReader, array.offset + id * array.stride + c * COMP_SIZE[array.fmt], array.fmt, 1 / scale);
-  for (let c = 0; c < 3; c++) {
+  const actual = (array, id, c) => readComp(movedReader, array.offset + id * array.stride + c * COMP_SIZE[array.fmt], array.fmt, 1 / 2 ** array.div);
+  for (const array of touched.values()) for (let c = 0; c < 3; c++) {
     let min = Infinity, max = -Infinity;
     for (let id = 0; id < array.count; id++) {
-      const value = actual(id, c);
+      const value = actual(array, id, c);
       min = Math.min(min, value); max = Math.max(max, value);
     }
     view.setFloat32(array.headerOffset + 0x20 + c * 4, min);
     view.setFloat32(array.headerOffset + 0x2C + c * 4, max);
+  }
+  for (let c = 0; c < 3; c++) {
     let movedMin = Infinity, movedMax = -Infinity;
-    for (const id of used) {
-      const value = actual(id, c);
+    for (const { array, used } of moved) for (const id of used) {
+      const value = actual(array, id, c);
       movedMin = Math.min(movedMin, value); movedMax = Math.max(movedMax, value);
     }
     view.setFloat32(model.boundsOffset + c * 4, Math.min(model.min[c], movedMin));
@@ -562,9 +594,18 @@ function rewriteBRRESPartPositions(data, modelName, partIndex, positionIndices, 
 }
 
 export function translateBRRESPart(data, modelName, partIndex, delta, positionIndices = null, allowedPartIndices = []) {
+  return translateBRRESParts(data, modelName, [{ partIndex, positionIndices }], delta, allowedPartIndices);
+}
+// Several polygons ([{ partIndex, positionIndices }]) by the same offset, in one pass over the file.
+export function translateBRRESParts(data, modelName, jobs, delta, allowedPartIndices = []) {
   if (!Array.isArray(delta) || delta.length !== 3 || !delta.every(Number.isFinite)) throw new Error('Invalid model offset');
-  return rewriteBRRESPartPositions(data, modelName, partIndex, positionIndices,
-    (point) => point.map((value, axis) => value + delta[axis]), allowedPartIndices);
+  const placed = vertexPlaces();
+  return rewriteBRRESPartsPositions(data, modelName, jobs, (point, id, model, part) => {
+    const place = placed(id, model, part);
+    if (!place) return point.map((value, axis) => value + delta[axis]);
+    const world = point34(place.matrix, ...point);
+    return point34(place.inverse, world[0] + delta[0], world[1] + delta[1], world[2] + delta[2]);
+  }, allowedPartIndices);
 }
 
 // Keep all materials of an imported mesh together when resting it on the track.
@@ -574,13 +615,8 @@ export function restBRRESPartsOnPoint(data, modelName, partIndices, point) {
   if (!selected.length) return data;
   let low = Infinity;
   for (const index of selected) {
-    const part = model.objects[index];
-    for (let i = 0; i < part.positions.length / 3; i++) {
-      const rigid = model.boneMatrix.get(part.mtx[i]);
-      const w = rigid !== undefined && part.mtx[i] >= 0 ? model.bones[rigid]?.world : null;
-      const x = part.positions[i * 3], y = part.positions[i * 3 + 1], z = part.positions[i * 3 + 2];
-      low = Math.min(low, w ? w[4] * x + w[5] * y + w[6] * z + w[7] : y);
-    }
+    const { posed } = model.objects[index];
+    for (let i = 1; i < posed.length; i += 3) low = Math.min(low, posed[i]);
   }
   const dy = point[1] - low;
   if (!Number.isFinite(dy) || Math.abs(dy) <= 0.01) return data;
@@ -594,11 +630,35 @@ export function restBRRESPartsOnPoint(data, modelName, partIndices, point) {
   return data;
 }
 
-const matrixPoint = (m, p) => m
-  ? [m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
-    m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
-    m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11]]
-  : p;
+// Where the bones put each stored position of a polygon, as a function (position index, model, part) →
+// { matrix, inverse }, or null for one that stays where it is stored.
+function vertexPlaces() {
+  const matrices = new Map(), places = new Map();
+  return (id, model, part) => {
+    // Each polygon has its own position indices (several polygons can be moved in one pass).
+    let matrixOf = matrices.get(part);
+    if (!matrixOf) {
+      matrixOf = new Map();
+      matrices.set(part, matrixOf);
+      part.positionIds.forEach((position, i) => {
+        const before = matrixOf.get(position);
+        if (before !== undefined && before !== part.mtx[i]) matrixOf.set(position, null);
+        else if (before === undefined) matrixOf.set(position, part.mtx[i]);
+      });
+    }
+    const matrixId = matrixOf.get(id);
+    if (matrixId === null) throw new Error('Some of these vertices are shared by several bones: select the whole model (a click without Alt) instead of a piece');
+    if (matrixId === undefined) return null;
+    if (!places.has(matrixId)) {
+      const matrix = vertexMatrix(model, matrixId, model.pose), still = matrix.every((v, i) => Math.abs(v - (i % 5 ? 0 : 1)) < 1e-6);
+      const inverse = still ? null : invert34(matrix);
+      if (!still && !inverse) throw new Error('A bone flattens this part to nothing: it cannot be moved');
+      places.set(matrixId, still ? null : { matrix, inverse });
+    }
+    return places.get(matrixId);
+  };
+}
+
 const rotatePoint = (p, q) => {
   const [x, y, z] = p, [qx, qy, qz, qw] = q;
   const tx = 2 * (qy * z - qz * y), ty = 2 * (qz * x - qx * z), tz = 2 * (qx * y - qy * x);
@@ -608,28 +668,22 @@ const rotatePoint = (p, q) => {
 };
 
 // Rotate or scale an individual polygon piece around its selection pivot in model space.
-export function transformBRRESPart(data, modelName, partIndex, positionIndices, { center, translation = [0, 0, 0], rotation = [0, 0, 0, 1], scale = [1, 1, 1] }, allowedPartIndices = []) {
+export function transformBRRESPart(data, modelName, partIndex, positionIndices, move, allowedPartIndices = []) {
+  return transformBRRESParts(data, modelName, [{ partIndex, positionIndices }], move, allowedPartIndices);
+}
+// Several polygons ([{ partIndex, positionIndices }]) by the same move, in one pass over the file.
+export function transformBRRESParts(data, modelName, jobs, { center, translation = [0, 0, 0], rotation = [0, 0, 0, 1], scale = [1, 1, 1] }, allowedPartIndices = []) {
   if (![center, translation, rotation, scale].every((v) => Array.isArray(v) && v.every(Number.isFinite))
     || center.length !== 3 || translation.length !== 3 || rotation.length !== 4 || scale.length !== 3)
     throw new Error('Invalid model transform');
-  const matrices = new Map();
-  return rewriteBRRESPartPositions(data, modelName, partIndex, positionIndices, (raw, id, model, part) => {
-    if (!matrices.has(id)) {
-      let matrixId = null;
-      for (let i = 0; i < part.positionIds.length; i++) if (part.positionIds[i] === id) {
-        if (matrixId !== null && matrixId !== part.mtx[i]) throw new Error('This vertex uses multiple bone matrices');
-        matrixId = part.mtx[i];
-      }
-      if (matrixId !== null && !model.boneMatrix.has(matrixId) && (model.weights.has(matrixId) || model.envBone.has(matrixId)))
-        throw new Error('Weighted model vertices cannot be transformed independently');
-      matrices.set(id, matrixId === null ? null : model.bones[model.boneMatrix.get(matrixId)] || null);
-    }
-    const bone = matrices.get(id);
-    const world = matrixPoint(bone?.world, raw);
+  const placed = vertexPlaces();
+  return rewriteBRRESPartsPositions(data, modelName, jobs, (raw, id, model, part) => {
+    const place = placed(id, model, part);
+    const world = place ? point34(place.matrix, ...raw) : raw;
     const offset = world.map((v, i) => (v - center[i]) * scale[i]);
     const rotated = rotatePoint(offset, rotation);
     const changed = rotated.map((v, i) => center[i] + translation[i] + v);
-    return matrixPoint(bone?.inverse, changed);
+    return place ? point34(place.inverse, ...changed) : changed;
   }, allowedPartIndices);
 }
 
@@ -1032,6 +1086,65 @@ export function clearBRRESPolygon(data, modelName, partName) {
   return out;
 }
 
+// Removes some triangles of a polygon in place, by rewriting the drawing commands that make them in the
+// room they had: vertices, bones and materials stay as they are. Null when what is left needs more room.
+export function removeBRRESTriangles(data, modelName, partName, triangles) {
+  const model = parseBRRES(data).models.find((m) => m.name === modelName);
+  const part = model?.objects.find((o) => o.name === partName);
+  if (!part?.triangles || !part.displayList?.size) throw new Error(`Model polygon ${partName} not found`);
+  const gone = new Set(triangles), { offset, size, stride } = part.displayList, end = offset + size, r = new View(data), parts = [];
+  if (![...gone].every((t) => Number.isInteger(t) && t >= 0 && t < part.triangles)) throw new Error('Invalid model object selection');
+  const write = (op, vertices) => {
+    if (!vertices.length) return;
+    const bytes = new Uint8Array(3 + vertices.length * stride);
+    bytes[0] = op; bytes[1] = vertices.length >> 8; bytes[2] = vertices.length & 255;
+    vertices.forEach((at, i) => bytes.set(data.subarray(at, at + stride), 3 + i * stride));
+    parts.push(bytes);
+  };
+  let p = offset, tri = 0;
+  while (p < end) {
+    const start = p, op = data[p++];
+    if (op === 0x00) continue;
+    if (op === 0x08) p += 5;
+    else if (op === 0x10) p += 4 + (r.u16(p) + 1) * 4;
+    else if (op === 0x20 || op === 0x28 || op === 0x30 || op === 0x38) p += 4;
+    else if (op & 0x80) {
+      const prim = op & 0xF8, count = r.u16(p), first = p + 2, at = (i) => first + i * stride;
+      p = first + count * stride;
+      const own = prim === 0x80 ? Math.floor(count / 4) * 2 : prim === 0x90 ? Math.floor(count / 3) : prim === 0x98 || prim === 0xA0 ? Math.max(0, count - 2) : 0;
+      const kept = Array.from({ length: own }, (_, i) => !gone.has(tri + i));
+      tri += own;
+      if (!kept.includes(false)) { parts.push(data.slice(start, p)); continue; }
+      const single = [];
+      if (prim === 0x98) {
+        // Each run of triangles left is a strip of its own. It starts on an even one, or it would face
+        // the other way: the odd one before it is drawn alone.
+        for (let i = 0; i < own; i++) {
+          if (!kept[i]) continue;
+          let j = i;
+          while (j + 1 < own && kept[j + 1]) j++;
+          if (i & 1) { single.push(at(i + 1), at(i), at(i + 2)); i++; }
+          if (j === i) single.push(at(i), at(i + 1), at(i + 2));
+          else if (j > i) write(op, Array.from({ length: j - i + 3 }, (_, k) => at(i + k)));
+          i = j;
+        }
+      } else for (let i = 0; i < own; i++) if (kept[i]) {
+        const q = (i >> 1) * 4;
+        single.push(...(prim === 0x80 ? i & 1 ? [q, q + 2, q + 3] : [q, q + 1, q + 2] : prim === 0x90 ? [i * 3, i * 3 + 1, i * 3 + 2] : [0, i + 1, i + 2]).map(at));
+      }
+      write(0x90 | op & 7, single);
+      continue;
+    } else throw new Error('This polygon uses drawing commands the editor does not know');
+    parts.push(data.slice(start, p));
+  }
+  if (parts.reduce((sum, bytes) => sum + bytes.length, 0) > size) return null;
+  const out = new Uint8Array(data);
+  out.fill(0, offset, end);
+  p = offset;
+  for (const bytes of parts) { out.set(bytes, p); p += bytes.length; }
+  return out;
+}
+
 // Turns looping of a CHR0 on or off in place (the flag sits after the frame count).
 export function setCHR0Loop(data, name, loop) {
   const chr = parseBRRES(data).chr.get(name);
@@ -1041,15 +1154,20 @@ export function setCHR0Loop(data, name, loop) {
   return out;
 }
 
+// CHR0: bones. Bits 5 and 6 of a bone's code say that it has no rotation or no translation. Earlier
+// versions of this editor set them for tracks equal on every axis and wrote only one: `legacy`, which the
+// game reads wrong.
 function parseCHR0(r, o, name) {
   const version = r.u32(o + 8);
   const header = version >= 5 ? 0x20 : 0x1C;
   const frames = r.u16(o + header);
   const loop = r.u32(o + header + 4) !== 0;
   const bones = new Map();
+  let legacy = false;
   for (const e of r.group(o + r.s32(o + 0x10))) {
     const at = e.offset;
     const code = r.u32(at + 4);
+    if (!(code & 0x2) && ((code & 0x20 && code & (1 << 23)) || (code & 0x40 && code & (1 << 24)))) legacy = true;
     let p = at + 8;
     const value = (fixed, fmt) => {
       if (fixed) { const v = r.f32(p); p += 4; return { const: v }; }
@@ -1067,7 +1185,31 @@ function parseCHR0(r, o, name) {
     const trans = identity ? null : comp(code & (1 << 24), code & (1 << 6), 19, (code >>> 30) & 3);
     bones.set(e.name, { scale, rot, trans, code });
   }
-  return { offset: o, headerSize: header, name, frames, loop, bones, version, scalingRule: r.u32(o + header + 8) };
+  return { offset: o, headerSize: header, name, frames, loop, bones, version, scalingRule: r.u32(o + header + 8), legacy };
+}
+
+// SHP0: the vertex arrays it blends, by name. entries: base array → the shapes added up in its place,
+// each with its weight over time. shapes: the names of them all. legacy: written by an earlier version of
+// this editor, which the game does not play: no length before the names, each name's place counted from
+// its own field, and a base shape that is not among those added up.
+function parseSHP0(r, o, name) {
+  const version4 = r.u32(o + 8) >= 4, header = version4 ? 0x24 : 0x20, names = o + r.s32(o + 0x14), count = r.u16(o + header + 2);
+  const frames = r.u16(o + header), first = count ? names + r.s32(names) : 0;
+  const legacy = count > 0 && r.u32(first - 4) !== r.str(first).length;
+  const shapes = Array.from({ length: count }, (_, i) => r.str(names + r.s32(names + i * 4) + (legacy ? i * 4 : 0)));
+  const entries = new Map();
+  for (const e of r.group(o + r.s32(o + 0x10))) {
+    const at = e.offset, fixed = r.u32(at + 12), list = at + r.s32(at + 16);
+    const targets = Array.from({ length: r.u16(at + 10) }, (_, i) => {
+      const field = at + 20 + i * 4;
+      return { name: shapes[r.u16(list + i * 2)], track: fixed & (1 << i) ? { const: r.f32(field) } : readKeys(r, field + r.s32(field), 3, frames) };
+    });
+    const base = shapes[r.u16(at + 8)];
+    if (legacy && !targets.some((target) => target.name === base)) targets.unshift({ name: base, track: { linear: Float32Array.from({ length: frames + 1 },
+      (_, frame) => 1 - targets.reduce((sum, target) => sum + evalTrack(target.track, frame), 0)) } });
+    entries.set(base, { flags: r.u32(at), targets });
+  }
+  return { name, frames, loop: r.u32(o + header + 4) !== 0, shapes: new Set(shapes), entries, legacy };
 }
 
 // CLR0: colour animation of material registers (0-1 material colour, 2-3 ambient, 4-6 TEV colour, 7-10 konst).
@@ -1207,6 +1349,32 @@ export function setBRRESVertexValues(data, modelName, kind, arrayId, changes) {
       view.setFloat32(header + 0x20 + stored * 4 + c * 4, max);
       if (kind === 'pos') { view.setFloat32(model.boundsOffset + c * 4, Math.min(model.min[c], min)); view.setFloat32(model.boundsOffset + 12 + c * 4, Math.max(model.max[c], max)); }
     }
+  }
+  return out;
+}
+
+// Normal arrays stored unsigned (U8 or U16), as the OBJ converter writes them when no normal of a
+// group points down any axis (a flat road): the game's own files never use these, and RiiStudio
+// refuses them. They become the signed format of the same size, the values unchanged (halved in
+// precision when one does not fit). Returns new bytes, or null when no array needed it.
+export function signedNormalArrays(data) {
+  const parsed = parseBRRES(data);
+  let out = null;
+  for (const model of parsed.models) for (const array of model.arrays?.nrm?.values() || []) {
+    if (array.fmt !== 0 && array.fmt !== 2) continue;
+    out ||= data.slice();
+    const view = new DataView(out.buffer, out.byteOffset, out.byteLength), wide = array.fmt === 2;
+    const values = array.comp === 0 ? 3 : 9, size = wide ? 2 : 1, limit = wide ? 32767 : 127;
+    const read = (at) => wide ? view.getUint16(at) : view.getUint8(at);
+    let high = 0;
+    for (let i = 0; i < array.count; i++) for (let c = 0; c < values; c++) high = Math.max(high, read(array.offset + i * array.stride + c * size));
+    const shift = high > limit && array.div > 0 ? 1 : 0;
+    for (let i = 0; i < array.count; i++) for (let c = 0; c < values; c++) {
+      const at = array.offset + i * array.stride + c * size, value = Math.min(limit, read(at) >> shift);
+      if (wide) view.setInt16(at, value); else view.setInt8(at, value);
+    }
+    view.setUint32(array.headerOffset + 0x18, wide ? 3 : 1);
+    view.setUint8(array.headerOffset + 0x1C, array.div - shift);
   }
   return out;
 }

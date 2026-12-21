@@ -190,10 +190,11 @@ export class GameAssets {
       try { BrresModelBuilder.lightSets = blight ? parseBLIGHT(blight.data) : null; } catch { BrresModelBuilder.lightSets = null; }
     }
     // Object models: only when one of their own files changed (or one appeared in the archive, which
-    // then replaces the Common.szs or tracks folder model).
+    // then replaces the Common.szs or tracks folder model). Other files (the collision, the editor's
+    // own notes…) leave them as they are: making them all again takes a while on a large track.
     let objectsChanged = false;
     if (lights && this.objects.size) { this.objects.clear(); objectsChanged = true; }
-    else if ([...changed].some((path) => !/(^|\/)(course|vrcorn)_model\.brres$/.test(path))) {
+    else if ([...changed].some((path) => /\.brres$/i.test(path) && !/(^|\/)(course|vrcorn)_model\.brres$/i.test(path))) {
       for (const [id, found] of this.objects) {
         if (!found || found.from === 'track' || this.resourceNames(id).some((n) => touched(`${n}.brres`.toLowerCase()))) { this.objects.delete(id); objectsChanged = true; }
       }
@@ -244,6 +245,7 @@ export class GameAssets {
     try {
       const builder = new BrresModelBuilder(b);
       const group = builder.build(model, { skinned: !!chr && opts.skinned !== false, lit: opts.lit });
+      group.userData.source = { brres: b, model };
       group.userData.chrBindings = [...b.chr.values()].map((animation) => bindCHR(animation, group)).filter(Boolean);
       // A BRRES can have several SRT0 groups ("course", "course2"…), each animating different
       // materials. Bind all of them; prefer the model's own group if a slot appears twice.

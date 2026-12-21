@@ -22,7 +22,7 @@ try {
     worker.onmessage = (e) => { if (e.data?.type === "ready") done(e.data.port); if (e.data?.type === "error") fail(Error(e.data.message)); };
     worker.postMessage({ type: "start", token: "generator-ui", settingsDir: dir });
   });
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const page = await browser.newPage(), errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setViewport({ width: 1600, height: 1100 });

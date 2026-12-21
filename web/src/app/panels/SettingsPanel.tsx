@@ -86,6 +86,7 @@ export function SettingsPanel() {
       <SettingRow name="showAreaVolumes">{toggle("showAreaVolumes")}</SettingRow>
       <SettingRow name="areaOutlinesThroughWalls">{toggle("areaOutlinesThroughWalls")}</SettingRow>
       <SettingRow name="showEffects">{toggle("showEffects")}</SettingRow>
+      <SettingRow name="showBloom">{toggle("showBloom")}</SettingRow>
       <SettingRow name="hideGrid">{toggle("hideGrid")}</SettingRow>
       <SettingRow name="modelEditing">{toggle("modelEditing")}</SettingRow>
       <SettingRow name="smartAlignment">{toggle("smartAlignment")}</SettingRow>

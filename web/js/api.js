@@ -99,6 +99,12 @@ function download(name, data) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
+function withWarnings(result) {
+  let warnings = [];
+  try { warnings = JSON.parse(decodeURIComponent(result.headers.get('x-import-warnings') || '%5B%5D')); } catch { /* no warnings */ }
+  return { data: result.data, warnings };
+}
+
 export const api = {
   discordActivity(activity) { return hasBackend ? call('discord-activity', { method: 'POST', body: activity }) : Promise.resolve({ enabled: false, status: 'unavailable' }); },
   closeDiscordActivity(id) {
@@ -276,6 +282,12 @@ export const api = {
     return call('duplicate-model', { method: 'POST', query, body: data, raw: true });
   },
 
+  // Gives these bones of a model a bone above them, to move what they carry (see model-move.js).
+  async addParentBones(data, modelName, bones) {
+    if (!hasBackend) throw new Error('Moving this animated model requires the desktop app');
+    return call('add-parent-bones', { method: 'POST', query: { model: modelName, bones: JSON.stringify(bones) }, body: data, raw: true });
+  },
+
   // Copies one polygon (or piece) of any BRRES into course_model.brres. Returns the patched course_model.brres.
   async importModelPart(data, source, { model, part, piece = null, target = null, tag = '', triangles = null }) {
     if (!hasBackend) throw new Error('Adding game model parts requires the desktop app and ABMatt');
@@ -351,10 +363,7 @@ export const api = {
   // Returns the patched BRRES and the problems that did not stop the import (missing textures).
   async import3DModel(data, path, target, animation = '') {
     if (!hasBackend || !path) throw new Error('3D model import requires the desktop app and a model file on disk');
-    const result = await call('import-model', { method: 'POST', query: { path, target: target.join(','), animation }, body: data, raw: true, headers: true });
-    let warnings = [];
-    try { warnings = JSON.parse(decodeURIComponent(result.headers.get('x-import-warnings') || '%5B%5D')); } catch { /* no warnings */ }
-    return { data: result.data, warnings };
+    return withWarnings(await call('import-model', { method: 'POST', query: { path, target: target.join(','), animation }, body: data, raw: true, headers: true }));
   },
 
   // name: the model's name inside the BRRES ('converted' when empty).
@@ -364,13 +373,22 @@ export const api = {
     const base64 = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
     return call('brres-resources', { method: 'POST', raw: true, body: { brres: base64(brres), changes: changes.map((c) => ({ folder: c.folder, name: c.name, data: c.data ? base64(c.data) : null })) } });
   },
+  // Returns the BRRES and what had to change in the model to fit the game, as import3DModel.
   async convertModelBRRES(path, animation = '', name = '') {
     if (!hasBackend || !path) throw new Error('BRRES conversion requires the desktop app and a model file on disk');
-    return call('convert-model-brres', { method: 'POST', query: { path, animation, ...(name ? { name } : {}) }, raw: true });
+    return withWarnings(await call('convert-model-brres', { method: 'POST', query: { path, animation, ...(name ? { name } : {}) }, raw: true, headers: true }));
   },
 
   async generatedTrackTextures(materials) {
     return call('generated-track-textures', { method: 'POST', body: { materials } });
+  },
+
+  // The street creator's road added to course_model.brres (course): { data, warnings }.
+  async generatedStreet(course, model) {
+    if (!hasBackend) throw new Error('Adding a road to a track requires the desktop app');
+    let base64 = '';
+    for (let i = 0; i < course.length; i += 0x8000) base64 += String.fromCharCode(...course.subarray(i, i + 0x8000));
+    return withWarnings(await call('generated-street', { method: 'POST', body: { course: btoa(base64), model }, raw: true, headers: true }));
   },
 
   async generatedTrackModels(model) {
@@ -437,6 +455,11 @@ export const api = {
   async modelAnimations(path) {
     if (!hasBackend || !path) return [];
     return (await call('model-animations', { query: { path } })).animations;
+  },
+
+  // The model with all of its animations as a GLB, to be looked at before the import.
+  async modelPreview(path) {
+    return call('model-preview', { query: { path }, raw: true });
   },
 
   async deleteModel(data, modelName, partName, center, triangles = null) {

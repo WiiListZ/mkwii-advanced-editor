@@ -271,7 +271,7 @@ function CreateObject({ close }: { close: (v: any) => void }) {
       try {
         const list = await editor.withBusy("Reading animations…", () => api.modelAnimations(chosen.path));
         if (list.length) {
-          const answer = await dialogs.open<string>("animationChoice", { file: chosen.name, animations: list });
+          const answer = await dialogs.open<string>("animationChoice", { file: chosen.name, animations: list, source: { path: chosen.path } });
           if (answer === null) return;
           choice = answer;
         }

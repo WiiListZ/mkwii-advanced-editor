@@ -10,12 +10,17 @@ import { attachMaterialAnimations, type MaterialAnimation } from "./material-ani
 import { mergeWeightedModel } from "./weighted-model.ts";
 import type { ImportedShape, ShapeController } from "./weighted-model.ts";
 import { attachSHP0 } from "./shp0-import.ts";
+import { changeBRRESResources } from "./brres-resources.ts";
+// @ts-ignore Shared JavaScript animation tools.
+import { joinedMotion } from "../web/js/formats/anim-merge.js";
 import { hasBRRESModelAnimations, needsBRRESPaletteConversion, normalizeBRRESPalettes, preserveBRRESPatterns, preserveExistingBRRESTextures, staticBRRESModelSource, transplantBRRESTextures } from "./brres-palettes.ts";
 import { solidTexturePNG } from "./solid-texture.ts";
 import { preserveImportedImageAlpha } from "./imported-textures.ts";
 import { normalizeOBJFaces, vertexColoredOBJToDAE } from "./obj-geometry.ts";
 // @ts-ignore Shared JavaScript BRRES reader.
-import { parseBRRES, polygonPieces } from "../web/js/formats/brres.js";
+import { parseBRRES, polygonPieces, removeBRRESTriangles } from "../web/js/formats/brres.js";
+// @ts-ignore Shared JavaScript model reader.
+import { invert34, vertexMatrix } from "../web/js/formats/model-pose.js";
 
 export const abmattPath = () => {
   const candidates = [process.env.MKWII_ABMATT, join(homedir(), "Documents", "abmatt", "bin", "abmatt.exe"), Bun.which("abmatt")].filter(Boolean) as string[];
@@ -150,7 +155,7 @@ def useful(obj, action, slot=None):
     curves = action_fcurves(action, obj, slot)
     if getattr(obj, 'type', None) == 'ARMATURE':
         return any(c.data_path.startswith('pose.bones[') for c in curves)
-    if getattr(obj, 'type', None) == 'MESH':
+    if getattr(obj, 'type', None) in ('MESH', 'EMPTY'):
         return any(c.data_path.split('.')[0] in TRANSFORM_PATHS for c in curves)
     if hasattr(obj, 'key_blocks'):
         return any(c.data_path.startswith('key_blocks[') and c.data_path.endswith('.value') for c in curves)
@@ -220,7 +225,8 @@ def animations_of(obj):
             if name not in seen:
                 seen.add(name)
                 out.append((name, action, slot))
-        if ad.action:
+        # The active action is usually one of the tracks, under Blender's own name for it.
+        if ad.action and not any(action == ad.action for _, action, _ in out):
             name = ad.action.name.split('|')[-1]
             if name not in seen:
                 seen.add(name)
@@ -231,6 +237,280 @@ def animations_of(obj):
             seen.add(name)
             out.append((name, action, None))
     return [(name, action, slot_for(obj, action, slot)) for name, action, slot in out if useful(obj, action, slot)]
+
+def ancestors(obj):
+    obj = obj.parent
+    while obj is not None:
+        yield obj
+        obj = obj.parent
+
+def armature_of(mesh):
+    return next((mod.object for mod in mesh.modifiers if mod.type == 'ARMATURE' and mod.object is not None), None)
+
+# Keeps an object where it is in the world under another parent (or none).
+def reparent(obj, parent):
+    place = obj.matrix_world.copy()
+    obj.parent = parent
+    obj.parent_type = 'OBJECT'
+    if parent is not None:
+        obj.matrix_parent_inverse = parent.matrix_world.inverted()
+    obj.matrix_world = place
+
+# Collada and ABMatt do not agree on names such as 'Bone.001' or 'Arm.L': ABMatt then finds no bone and
+# binds the whole mesh to the first one, without an error. Bones get names both can read.
+def clean_bones():
+    def all_curves(action):
+        layers = getattr(action, 'layers', None)
+        if layers is None or not len(layers):
+            return list(getattr(action, 'fcurves', []))
+        return [curve for layer in layers for strip in layer.strips for bag in strip.channelbags for curve in bag.fcurves]
+    for data in {obj.data for obj in bpy.context.scene.objects if obj.type == 'ARMATURE'}:
+        taken = {bone.name for bone in data.bones}
+        renamed = {}
+        for old in sorted(taken):
+            new = ''.join(char if char.isascii() and (char.isalnum() or char == '_') else '_' for char in old)
+            if new == old:
+                continue
+            while new in taken:
+                new += '_'
+            taken.add(new)
+            renamed[old] = new
+        if not renamed:
+            continue
+        for old, new in renamed.items():
+            data.bones[old].name = new
+        rigs = [obj for obj in bpy.context.scene.objects if obj.type == 'ARMATURE' and obj.data == data]
+        # Blender follows the new names only in part (not in actions nobody is playing).
+        for obj in bpy.context.scene.objects:
+            if obj.parent in rigs and obj.parent_bone in renamed:
+                obj.parent_bone = renamed[obj.parent_bone]
+            if obj.type == 'MESH' and armature_of(obj) in rigs:
+                for group in obj.vertex_groups:
+                    if group.name in renamed:
+                        group.name = renamed[group.name]
+        for action in bpy.data.actions:
+            for curve in all_curves(action):
+                if curve.data_path.startswith('pose.bones["'):
+                    old = curve.data_path[12:].split('"]')[0]
+                    if old in renamed:
+                        curve.data_path = 'pose.bones["' + renamed[old] + curve.data_path[12 + len(old):]
+            # Without this, older versions go on playing the curves under the old names.
+            action.update_tag()
+    bpy.context.view_layer.update()
+
+# The pose the file shows becomes the skeleton's own. Files often bind the mesh in another one (a quadruped
+# upright, for one), which is what the game would draw without an animation.
+def keep_pose():
+    for rig in [obj for obj in bpy.context.scene.objects if obj.type == 'ARMATURE']:
+        rest = Matrix.Identity(4)
+        if all((bone.matrix_basis[row][col] - rest[row][col]) ** 2 < 1e-10 for bone in rig.pose.bones for row in range(4) for col in range(4)):
+            continue
+        skinned = [obj for obj in bpy.context.scene.objects if obj.type == 'MESH' and armature_of(obj) == rig]
+        # A bone's rest has no scale, and a mesh with shape keys cannot be posed for good.
+        if any(abs(value - 1) > 1e-3 for bone in rig.pose.bones for value in bone.matrix.to_scale()) or any(obj.data.shape_keys for obj in skinned):
+            continue
+        if any(not any(mod.type == 'ARMATURE' and mod.object == rig for mod in obj.modifiers) for obj in skinned):
+            continue
+        for obj in skinned:
+            obj.data = obj.data.copy()
+            obj.hide_viewport = False
+            obj.hide_set(False)
+            bpy.context.view_layer.objects.active = obj
+            for name in [mod.name for mod in obj.modifiers if mod.type == 'ARMATURE' and mod.object == rig]:
+                bpy.ops.object.modifier_apply(modifier=name)
+        rig.hide_viewport = False
+        rig.hide_set(False)
+        bpy.context.view_layer.objects.active = rig
+        bpy.ops.object.mode_set(mode='POSE')
+        bpy.ops.pose.armature_apply(selected=False)
+        bpy.ops.object.mode_set(mode='OBJECT')
+        for obj in skinned:
+            obj.modifiers.new('Armature', 'ARMATURE').object = rig
+    bpy.context.view_layer.update()
+
+# A mesh hung on a bone (horns on a head, a sword in a hand) becomes a mesh weighted to that bone,
+# and every weighted mesh hangs directly on its armature: the only form the DAE keeps whole.
+def attach_to_bones():
+    scene_rigs = [obj for obj in bpy.context.scene.objects if obj.type == 'ARMATURE']
+    if not scene_rigs:
+        return
+    before = [(rig, rig.data.pose_position) for rig in scene_rigs]
+    for rig in scene_rigs:
+        rig.data.pose_position = 'REST'
+    bpy.context.view_layer.update()
+    for obj in [item for item in bpy.context.scene.objects if item.type == 'MESH']:
+        rig = armature_of(obj)
+        if rig is None:
+            link = next((item for item in [obj, *ancestors(obj)] if item.parent_type == 'BONE' and item.parent is not None and item.parent_bone), None)
+            if link is None or link.parent.type != 'ARMATURE' or link.parent_bone not in link.parent.data.bones:
+                continue
+            rig, bone = link.parent, link.parent_bone
+            obj.vertex_groups.clear()
+            obj.vertex_groups.new(name=bone).add(list(range(len(obj.data.vertices))), 1.0, 'REPLACE')
+            obj.modifiers.new('Armature', 'ARMATURE').object = rig
+            obj.animation_data_clear()
+        reparent(obj, rig)
+    for rig, position in before:
+        rig.data.pose_position = position
+    bpy.context.view_layer.update()
+
+# The exporter leaves out what hangs on an object it does not write: a model nested in empty nodes
+# (as Sketchfab and FBX converters leave it) came out with no geometry at all.
+def flatten():
+    bpy.context.view_layer.update()
+    kept = [obj for obj in bpy.context.scene.objects if obj.type in ('ARMATURE', 'MESH')]
+    for obj in kept:
+        if obj.parent is not None and not (obj.type == 'MESH' and armature_of(obj) == obj.parent):
+            reparent(obj, None)
+    for obj in list(bpy.context.scene.objects):
+        if obj.type not in ('ARMATURE', 'MESH'):
+            bpy.data.objects.remove(obj, do_unlink=True)
+    bpy.context.view_layer.update()
+
+# Far more triangles than the console can draw, and a mesh BRRES cannot index: a very detailed model is
+# reduced to what a whole track could have, and large meshes are split in pieces.
+MAX_TRIANGLES = 60000
+MAX_MESH_TRIANGLES = 20000
+def fit_geometry():
+    import bmesh
+    def triangles(obj):
+        return sum(polygon.loop_total - 2 for polygon in obj.data.polygons)
+    meshes = [obj for obj in bpy.context.scene.objects if obj.type == 'MESH' and len(obj.data.polygons)]
+    def drop_loose():
+        # Edges and points without a face draw nothing, and ABMatt cannot read them.
+        for data in {obj.data for obj in meshes}:
+            faced = {index for polygon in data.polygons for index in polygon.vertices}
+            if len(faced) == len(data.vertices) and not any(edge.is_loose for edge in data.edges):
+                continue
+            mesh = bmesh.new()
+            mesh.from_mesh(data)
+            bmesh.ops.delete(mesh, geom=[edge for edge in mesh.edges if not edge.link_faces], context='EDGES')
+            bmesh.ops.delete(mesh, geom=[vert for vert in mesh.verts if not vert.link_faces], context='VERTS')
+            mesh.to_mesh(data)
+            mesh.free()
+    drop_loose()
+    total = sum(triangles(obj) for obj in meshes)
+    plain = [obj for obj in meshes if obj.data.shape_keys is None]
+    # Small parts have nothing to spare and stay whole, unless there are too many of them.
+    reducible = [obj for obj in plain if triangles(obj) > 1000]
+    if total - sum(triangles(obj) for obj in reducible) > MAX_TRIANGLES / 2:
+        reducible = plain
+    fixed = total - sum(triangles(obj) for obj in reducible)
+    if total > MAX_TRIANGLES and total > fixed:
+        ratio = max(0.01, (MAX_TRIANGLES - fixed) / (total - fixed))
+        for obj in reducible:
+            obj.data = obj.data.copy()
+            mesh = bmesh.new()
+            mesh.from_mesh(obj.data)
+            # Files store a point once per texture seam; left apart, the reduction would open the seams.
+            size = max((max(v.co[i] for v in mesh.verts) - min(v.co[i] for v in mesh.verts)) for i in range(3))
+            bmesh.ops.remove_doubles(mesh, verts=mesh.verts, dist=size * 1e-6)
+            bmesh.ops.triangulate(mesh, faces=mesh.faces)
+            mesh.to_mesh(obj.data)
+            mesh.free()
+            modifier = obj.modifiers.new('Reduce', 'DECIMATE')
+            modifier.ratio = ratio
+            # Applied, not copied from the evaluated object: that loses the bone weights.
+            obj.hide_viewport = False
+            obj.hide_set(False)
+            bpy.context.view_layer.objects.active = obj
+            bpy.ops.object.modifier_move_to_index(modifier=modifier.name, index=0)
+            bpy.ops.object.modifier_apply(modifier=modifier.name)
+        drop_loose()
+        print('MKWII_WARNING The model had {:,} triangles, too many for the game: it was reduced to {:,}'.format(total, sum(triangles(obj) for obj in meshes)))
+    for obj in plain:
+        count = triangles(obj)
+        if count <= MAX_MESH_TRIANGLES:
+            continue
+        pieces = math.ceil(count / MAX_MESH_TRIANGLES)
+        source_mesh = obj.data
+        share = math.ceil(len(source_mesh.polygons) / pieces)
+        for piece in range(pieces):
+            part = source_mesh.copy()
+            mesh = bmesh.new()
+            mesh.from_mesh(part)
+            mesh.faces.ensure_lookup_table()
+            bmesh.ops.delete(mesh, geom=[face for face in mesh.faces if face.index // share != piece], context='FACES')
+            mesh.to_mesh(part)
+            mesh.free()
+            if not len(part.polygons):
+                continue
+            if piece == 0:
+                obj.data = part
+                continue
+            copy = obj.copy()
+            copy.data = part
+            for collection in obj.users_collection:
+                collection.objects.link(copy)
+    # ABMatt joins the meshes of one material back together: past the limit they get a copy of it.
+    # It does the same with meshes that have none (an STL), so those get a white one to copy.
+    bare = [obj for obj in bpy.context.scene.objects if obj.type == 'MESH' and not any(obj.data.materials)]
+    if sum(triangles(obj) for obj in bare) > MAX_MESH_TRIANGLES:
+        white = bpy.data.materials.new('White')
+        white.diffuse_color = (1, 1, 1, 1)
+        for obj in bare:
+            obj.data.materials.clear()
+            obj.data.materials.append(white)
+            for polygon in obj.data.polygons:
+                polygon.material_index = 0
+    used, current = {}, {}
+    for obj in [item for item in bpy.context.scene.objects if item.type == 'MESH']:
+        counts = {}
+        for polygon in obj.data.polygons:
+            counts[polygon.material_index] = counts.get(polygon.material_index, 0) + polygon.loop_total - 2
+        for index, count in counts.items():
+            material = obj.data.materials[index] if index < len(obj.data.materials) else None
+            if material is None:
+                continue
+            name = material.name
+            if used.get(name, 0) and used[name] + count > MAX_MESH_TRIANGLES:
+                current[name] = material.copy()
+                current[name]['mkwii_copy_of'] = name
+                used[name] = 0
+            used[name] = used.get(name, 0) + count
+            if name in current:
+                if obj.data.users > 1:
+                    obj.data = obj.data.copy()
+                obj.data.materials[index] = current[name]
+    bpy.context.view_layer.update()
+
+# Every different mix of bone weights is one matrix the game blends on each frame, and the model holds
+# at most 4095. Detailed models have one per vertex: their weights are rounded, as little as needed.
+MAX_WEIGHT_MIXES = 1000
+def simplify_weights():
+    entries = []
+    for obj in bpy.context.scene.objects:
+        rig = armature_of(obj) if obj.type == 'MESH' else None
+        if rig is None:
+            continue
+        names = {group.index: group.name for group in obj.vertex_groups if group.name in rig.data.bones}
+        for vertex in obj.data.vertices:
+            found = sorted(((item.weight, names[item.group]) for item in vertex.groups if item.group in names and item.weight > 0), reverse=True)
+            entries.append((obj, vertex.index, rig.name, found))
+    def mix(found, influences, steps):
+        if not found:
+            return ()
+        chosen = found[:influences]
+        total = sum(weight for weight, _ in chosen)
+        units = [int(weight / total * steps) for weight, _ in chosen]
+        rest = sorted(range(len(chosen)), key=lambda i: chosen[i][0] / total * steps - units[i], reverse=True)
+        for i in range(steps - sum(units)):
+            units[rest[i % len(rest)]] += 1
+        return tuple(sorted((name, unit / steps) for (_, name), unit in zip(chosen, units) if unit))
+    if len({(rig, mix(found, 8, 1000)) for _, _, rig, found in entries}) <= MAX_WEIGHT_MIXES:
+        return
+    for influences, steps in ((4, 20), (4, 10), (3, 10), (3, 6), (3, 4), (2, 4), (2, 2), (1, 1)):
+        mixes = [mix(found, influences, steps) for _, _, _, found in entries]
+        if len({(entry[2], value) for entry, value in zip(entries, mixes)}) <= MAX_WEIGHT_MIXES:
+            break
+    for (obj, index, _, found), value in zip(entries, mixes):
+        wanted = dict(value)
+        for _, name in found:
+            if name in wanted:
+                obj.vertex_groups[name].add([index], wanted[name], 'REPLACE')
+            else:
+                obj.vertex_groups[name].remove([index])
+    print('MKWII_WARNING The bone weights were simplified (up to %d bones per vertex, in steps of 1/%d): the model had more weight combinations than the game can use' % (influences, steps))
 
 def frames_of(action):
     start, end = action.frame_range
@@ -288,8 +568,45 @@ try:
             json.dump(sorted(groups.values(), key=lambda g: g['name'].lower()), handle)
         sys.exit(0)
 
+    if unique_prefix == '__PREVIEW__':
+        for image in bpy.data.images:
+            try:
+                width, height = image.size
+                if max(width, height) > 1024:
+                    image.scale(max(1, round(width * 1024 / max(width, height))), max(1, round(height * 1024 / max(width, height))))
+            except Exception:
+                pass
+        # One track per animation, with the same name on every object: the exporter makes one of them.
+        hosts = list(bpy.context.scene.objects) + [obj.data.shape_keys for obj in bpy.context.scene.objects if obj.type == 'MESH' and obj.data.shape_keys]
+        for host, options in [(host, animations_of(host)) for host in hosts if host.animation_data]:
+            ad = host.animation_data
+            for track in list(ad.nla_tracks):
+                ad.nla_tracks.remove(track)
+            ad.action = None
+            for name, action, slot in options:
+                track = ad.nla_tracks.new()
+                track.name = name
+                strip = track.strips.new(name, 0, action)
+                if slot is not None and hasattr(strip, 'action_slot'):
+                    strip.action_slot = slot
+        known = bpy.ops.export_scene.gltf.get_rna_type().properties
+        wanted = {'export_animation_mode': 'NLA_TRACKS', 'export_nla_strips': True, 'export_frame_step': 2, 'export_optimize_animation_size': True,
+            'export_morph': True, 'export_skins': True, 'export_image_format': 'AUTO', 'export_yup': True}
+        options = {key: value for key, value in wanted.items() if key in known and not (key == 'export_nla_strips' and 'export_animation_mode' in known)}
+        bpy.ops.export_scene.gltf(filepath=target, export_format='GLB', **options)
+        sys.exit(0)
+
+    # Shapes Blender adds to draw the bones of a glTF skeleton: not part of the model.
+    helpers = bpy.data.collections.get('glTF_not_exported') if extension in ('.gltf', '.glb') else None
+    for obj in list(helpers.objects) if helpers else []:
+        bpy.data.objects.remove(obj, do_unlink=True)
     if not any(obj.type == 'MESH' for obj in bpy.context.scene.objects):
         raise ValueError('The model contains no mesh geometry')
+    clean_bones()
+    attach_to_bones()
+    fit_geometry()
+    if choice != '-' or unique_prefix == 'Converted':
+        simplify_weights()
 
     # Every animation of each armature, listed before one of them is chosen below.
     rig_options = {obj.as_pointer(): animations_of(obj) for obj in bpy.context.scene.objects if obj.type == 'ARMATURE'} if import_all else {}
@@ -334,7 +651,10 @@ try:
 
     # Names must remain unique across repeated imports, including animated
     # materials whose names are referenced by the metadata written below.
-    for material in bpy.data.materials:
+    # (Over a copy of the list: Blender sorts it by name, and a renamed one would come round again.)
+    for material in list(bpy.data.materials):
+        if 'mkwii_copy_of' in material:
+            material['mkwii_copy_of'] = unique_prefix + '_' + material['mkwii_copy_of']
         material.name = unique_prefix + '_' + material.name
 
     shape_hosts = []
@@ -363,6 +683,21 @@ try:
         if host is not None and host.animation_data and host.animation_data.action and useful(host, host.animation_data.action)]
     object_actions = [obj.animation_data.action for obj in bpy.context.scene.objects
         if obj.animation_data and obj.animation_data.action and useful(obj, obj.animation_data.action)]
+    if unique_prefix == 'Converted' and (shape_hosts or material_actions):
+        left_out = ['shape key'] * bool(shape_hosts) + ['material'] * bool(material_actions)
+        print('MKWII_WARNING The ' + ' and '.join(left_out) + ' animations were left out: a converted BRRES only holds the animations of bones and objects')
+        for obj, keys, _ in shape_hosts:
+            assign(keys, None, None)
+            for key in keys.key_blocks[1:]:
+                key.value = 0.0
+        shape_hosts, material_actions = [], []
+    # Blender's colours are linear light; pictures and the game's colours are sRGB.
+    def to_srgb(value):
+        value = min(1.0, max(0.0, float(value)))
+        return value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+    def srgb_colour(colour):
+        return [to_srgb(value) for value in colour[:3]] + [float(colour[3])]
+    colour_animated = set()
     if material_actions:
         all_actions = object_actions + material_actions
         sample_start = min(action.frame_range[0] for action in all_actions)
@@ -389,9 +724,11 @@ try:
                     samples[material.name]['uv'].append({'scaleX': float(scale[0]), 'scaleY': float(scale[1]),
                         'rotation': math.degrees(float(rotation[2])), 'transX': float(location[0]), 'transY': float(location[1])})
                 if bsdf:
-                    samples[material.name]['color'].append([float(v) for v in bsdf.inputs['Base Color'].default_value])
+                    samples[material.name]['color'].append(srgb_colour(bsdf.inputs['Base Color'].default_value))
                 else:
-                    samples[material.name]['color'].append([float(v) for v in material.diffuse_color])
+                    samples[material.name]['color'].append(srgb_colour(material.diffuse_color))
+        colour_animated = {name for name, sample in samples.items()
+            if any(abs(v - first) > 1 / 255 for colour in sample['color'] for v, first in zip(colour, sample['color'][0]))}
         material_name = choice if choice and choice != '-' else material_actions[0].name.split('|')[-1]
         with open(target + '.material.json', 'w', encoding='utf-8') as handle:
             json.dump({'name': material_name, 'frames': sample_duration, 'materials': list(samples.values())}, handle)
@@ -414,7 +751,39 @@ try:
                 yield node.image
             for node_input in node.inputs:
                 yield from linked_images(node_input, visited)
-    for index, material in enumerate(bpy.data.materials):
+    # A colour the material multiplies its texture by (the colour factor of a glTF material).
+    def texture_tint(socket):
+        tint = [1.0, 1.0, 1.0]
+        while socket.is_linked:
+            node = socket.links[0].from_node
+            if node.type not in ('MIX', 'MIX_RGB') or getattr(node, 'blend_type', '') != 'MULTIPLY' or getattr(node, 'data_type', 'RGBA') != 'RGBA':
+                break
+            colours = [item for item in node.inputs if item.type == 'RGBA']
+            fixed, linked = [item for item in colours if not item.is_linked], [item for item in colours if item.is_linked]
+            if node.inputs[0].is_linked or node.inputs[0].default_value < 0.999 or len(fixed) != 1 or len(linked) != 1:
+                break
+            tint = [value * float(factor) for value, factor in zip(tint, fixed[0].default_value)]
+            socket = linked[0]
+        return tint
+    def tint_image(path, tint):
+        import numpy
+        image = bpy.data.images.load(path, check_existing=False)
+        pixels = numpy.empty(len(image.pixels), dtype=numpy.float32)
+        image.pixels.foreach_get(pixels)
+        rgb = pixels.reshape(-1, image.channels)[:, :3]
+        light = numpy.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4) * numpy.array(tint, dtype=numpy.float32)
+        light = numpy.clip(light, 0, 1)
+        rgb[:] = numpy.where(light <= 0.0031308, light * 12.92, 1.055 * light ** (1 / 2.4) - 0.055)
+        image.pixels.foreach_set(pixels)
+        image.save()
+        bpy.data.images.remove(image)
+    # save_render writes a picture as the scene shows it: by default with a film look, which darkens the
+    # light colours and greys the strong ones. The textures must come out as they are.
+    view = bpy.context.scene.view_settings
+    view.view_transform, view.look, view.exposure, view.gamma = 'Standard', 'None', 0, 1
+    view.use_curve_mapping = False
+    written = {}
+    for index, material in enumerate(sorted(bpy.data.materials, key=lambda item: 'mkwii_copy_of' in item)):
         legacy_colour = tuple(material.diffuse_color)
         had_nodes = material.use_nodes and material.node_tree is not None
         material.use_nodes = True
@@ -427,6 +796,7 @@ try:
         base_colour = tuple(bsdf.inputs['Base Color'].default_value) if had_nodes and bsdf else legacy_colour
         opacity = float(bsdf.inputs['Alpha'].default_value) if had_nodes and bsdf else float(base_colour[3])
         alpha_linked = bool(bsdf and bsdf.inputs['Alpha'].is_linked)
+        tint = texture_tint(bsdf.inputs['Base Color']) if bsdf else [1.0, 1.0, 1.0]
         candidates = []
         if bsdf:
             candidates += list(linked_images(bsdf.inputs['Base Color'], set()))
@@ -434,8 +804,8 @@ try:
             candidates += [image for image in linked_images(output.inputs['Surface'], set()) if colour_image(image)]
         candidates += [node.image for node in nodes if node.type == 'TEX_IMAGE' and colour_image(node.image)]
         image_path = os.path.join(os.path.dirname(target), 'texture_%s_%d.png' % (unique_prefix, index))
-        image = None
-        for candidate in dict.fromkeys(candidates):
+        image = written.get(material.get('mkwii_copy_of'))
+        for candidate in dict.fromkeys(candidates) if image is None else []:
             # Textures the model file points to but that are missing on this computer have no
             # pixels: skip them so the model still imports (untextured) instead of failing.
             try:
@@ -445,16 +815,22 @@ try:
                 continue
             if os.path.exists(image_path):
                 image = candidate
+                if any(value < 0.998 for value in tint):
+                    tint_image(image_path, tint)
                 break
         if not image:
             # ABMatt ignores constant diffuse colours too. Give them a small
             # image so static, rigged and standalone imports keep each colour.
             image = bpy.data.images.new('MKWii_Colour_%d' % index, width=8, height=8, alpha=True)
-            image.pixels[:] = list(base_colour[:3] + (opacity,)) * 64
+            # An animated colour is laid over the texture by the game.
+            solid = [1.0, 1.0, 1.0] if material.name in colour_animated else srgb_colour(base_colour)[:3]
+            image.pixels[:] = (solid + [opacity]) * 64
             image.filepath_raw = image_path
             image.file_format = 'PNG'
             image.save()
-        image = bpy.data.images.load(image_path, check_existing=False)
+        if material.get('mkwii_copy_of') not in written:
+            image = bpy.data.images.load(image_path, check_existing=False)
+        written[material.name] = image
         nodes.clear()
         output = nodes.new('ShaderNodeOutputMaterial')
         simple = nodes.new('ShaderNodeBsdfPrincipled')
@@ -475,7 +851,10 @@ try:
     rigs = [obj for obj in bpy.context.scene.objects if obj.type == 'ARMATURE' and animated(obj)]
     def bound_to(mesh, rig_list):
         return any(mod.type == 'ARMATURE' and mod.object in rig_list for mod in mesh.modifiers)
-    moving_meshes = [obj for obj in bpy.context.scene.objects if obj.type == 'MESH' and animated(obj) and not bound_to(obj, rigs)]
+    # A mesh also moves with the animated nodes it hangs on.
+    def movers(obj):
+        return [item for item in [obj, *ancestors(obj)] if item.type in ('MESH', 'EMPTY') and animated(item)]
+    moving_meshes = [obj for obj in bpy.context.scene.objects if obj.type == 'MESH' and armature_of(obj) is None and movers(obj)]
     if len(rigs) + len(moving_meshes) > 100:
         raise ValueError('Animation has too many animated rigs or objects')
     # Bone names must be unique across rigs: they become MDL0 bones and CHR0 nodes.
@@ -501,7 +880,7 @@ try:
                     if group is not None and mesh.vertex_groups.get(bone.name) is None:
                         group.name = bone.name
 
-    actions = [obj.animation_data.action for obj in rigs + moving_meshes] + material_actions
+    actions = [obj.animation_data.action for obj in rigs] + [item.animation_data.action for obj in moving_meshes for item in movers(obj)] + material_actions
     if rigs or moving_meshes:
         start = min(action.frame_range[0] for action in actions)
         end = max(action.frame_range[1] for action in actions)
@@ -551,6 +930,7 @@ try:
                     bone.keyframe_insert(data_path='scale', frame=frame + 1)
             for obj in moving_meshes:
                 obj.animation_data_clear()
+                obj.parent = None
                 obj.matrix_world = initial[obj.name]
             # The generated rig is keyed at 60 fps from frame 1.
             rigs.append(motion)
@@ -622,7 +1002,15 @@ try:
         metadata = {'name': name, 'frames': duration, 'fps': fps, 'bones': {bone_name: {'frames': frames} for bone_name, frames in samples.items()}}
         with open(target + '.anim.json', 'w', encoding='utf-8') as handle:
             json.dump(metadata, handle)
-        points = [obj.matrix_world @ vertex.co for obj in bound for vertex in obj.data.vertices]
+        flatten()
+        # A mesh on an armature that does not move keeps its shape without it.
+        for obj in meshes:
+            if obj not in bound:
+                for mod in [mod for mod in obj.modifiers if mod.type == 'ARMATURE']:
+                    obj.modifiers.remove(mod)
+                reparent(obj, None)
+        bpy.context.view_layer.update()
+        points = [obj.matrix_world @ vertex.co for obj in meshes for vertex in obj.data.vertices]
         lower = Vector(tuple(min(point[i] for point in points) for i in range(3)))
         upper = Vector(tuple(max(point[i] for point in points) for i in range(3)))
         middle = (lower + upper) * 0.5
@@ -656,6 +1044,7 @@ try:
         if shape_duration > 65534:
             raise ValueError('Shape animation is longer than 65,534 frames (about 18 minutes at 60 fps), the most a BRRES animation can store')
         if not (rigs or moving_meshes):
+            flatten()
             meshes = [obj for obj in bpy.context.scene.objects if obj.type == 'MESH']
             points = [obj.matrix_world @ vertex.co for obj in meshes for vertex in obj.data.vertices]
             lower = Vector(tuple(min(point[i] for point in points) for i in range(3)))
@@ -666,8 +1055,6 @@ try:
             game_target = json.loads(placement)
             blender_target = Vector((game_target[0], -game_target[2], game_target[1]))
             transform = Matrix.Translation(blender_target - middle * factor) @ Matrix.Scale(factor, 4)
-            if unique_prefix == 'Converted':
-                transform = Matrix.Scale(factor, 4)
             for obj in bpy.context.scene.objects:
                 if obj.parent is None:
                     obj.matrix_world = transform @ obj.matrix_world
@@ -715,6 +1102,17 @@ try:
     else:
         bpy.ops.export_scene.obj(filepath=target, use_materials=True, use_normals=False, use_triangles=True, path_mode='COPY', axis_forward='-Z', axis_up='Y')
     if unique_prefix == 'Converted' and not os.path.exists(target + '.dae'):
+        keep_pose()
+        flatten()
+        # The same size as with an animation: a small one is brought to the game's scale, and a
+        # skeleton converted alone fits the animations converted later.
+        points = [obj.matrix_world @ vertex.co for obj in bpy.context.scene.objects if obj.type == 'MESH' for vertex in obj.data.vertices]
+        longest = max(max(point[i] for point in points) - min(point[i] for point in points) for i in range(3))
+        if 0 < longest < 100:
+            for obj in bpy.context.scene.objects:
+                if obj.parent is None:
+                    obj.matrix_world = Matrix.Scale(500 / longest, 4) @ obj.matrix_world
+            bpy.context.view_layer.update()
         bpy.ops.object.select_all(action='DESELECT')
         rigged = [obj for obj in bpy.context.scene.objects if obj.type in ('ARMATURE', 'MESH')]
         for obj in rigged:
@@ -747,6 +1145,21 @@ export async function listModelAnimations(modelPath: string): Promise<{ name: st
   }
 }
 
+// The model with every animation under the names listModelAnimations gives, as a GLB for the import dialog.
+export async function previewModel(modelPath: string) {
+  if (!MODEL_EXTENSIONS.has(extname(modelPath).toLowerCase())) throw new Error("Unsupported model format");
+  const dir = await mkdtemp(join(tmpdir(), "mkwii-model-preview-"));
+  try {
+    const out = join(dir, "preview.glb");
+    const { code, log } = await runBlenderScript(dir, [resolve(modelPath), out, "[0,0,0]", "__PREVIEW__"]);
+    if (code !== 0 || !existsSync(out)) throw new Error(`Blender could not read the model: ${log.slice(-600)}`);
+    return new Uint8Array(await readFile(out));
+  } finally {
+    if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe temporary directory cleanup path");
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 // animation: "" = the file's default animation, "-" = import without animation, otherwise the animation to use.
 // Problems that do not stop the import (a texture that cannot be found) are added to `warnings`.
 export async function import3DModel(data: Uint8Array, modelPath: string, target: number[], animation = "", warnings: string[] = []) {
@@ -771,12 +1184,14 @@ export async function import3DModel(data: Uint8Array, modelPath: string, target:
     if (blender.code !== 0 || !existsSync(obj)) throw new Error(`Blender could not convert the model: ${blender.log.slice(-800)}`);
     warnings.push(...blender.warnings);
     const hasBones = existsSync(obj + ".anim.json"), hasShapes = existsSync(obj + ".shape.json");
-    let result = hasBones || hasShapes ? await importAnimatedModel(data, obj, target, dir) : await importOBJModel(data, obj, target, warnings);
+    let result = hasBones || hasShapes ? await importAnimatedModel(data, obj, target, dir, `${uniquePrefix}_Placement`) : await importOBJModel(data, obj, target, warnings);
     if (existsSync(obj + ".material.json")) {
       const materialAnimation = JSON.parse(await readFile(obj + ".material.json", "utf8")) as MaterialAnimation;
       result = await attachMaterialAnimations(result, materialAnimation, dir);
     }
-    return await preserveBRRESPatterns(data, result, join(dir, "patterns"));
+    result = await preserveBRRESPatterns(data, result, join(dir, "patterns"));
+    // The game plays one animation of bones and one of shapes on a track: those there were and the new one become one.
+    return await changeBRRESResources(result, joinedMotion(parseBRRES(result)));
   } finally {
     const base = resolve(tmpdir()) + sep;
     if (!resolve(dir).startsWith(base)) throw new Error("Unsafe temporary directory cleanup path");
@@ -784,9 +1199,17 @@ export async function import3DModel(data: Uint8Array, modelPath: string, target:
   }
 }
 
+// The bone ABMatt made of a Blender bone: its name follows the armature's ("Converted_Rig0_Head").
+// The shortest one, since "Converted_Rig0_L_Head" ends with "_Head" too.
+export function boneNamed<T extends { name: string }>(bones: T[], name: string): T | undefined {
+  const wanted = name.replace(/\.(\d+)/g, "_$1");
+  return bones.find((bone) => bone.name === wanted)
+    ?? bones.filter((bone) => bone.name.endsWith("_" + wanted)).sort((a, b) => a.name.length - b.name.length)[0];
+}
+
 // Converts a source model into a standalone BRRES; no existing game resource is patched.
 // `name` is the model's name inside the BRRES (an object's model must be named like its resource).
-export async function convert3DToBRRES(modelPath: string, animation = "", name = "converted") {
+export async function convert3DToBRRES(modelPath: string, animation = "", name = "converted", warnings: string[] = []) {
   const extension = extname(modelPath).toLowerCase();
   if (!MODEL_EXTENSIONS.has(extension) || !existsSync(modelPath)) throw new Error("Choose an existing supported 3D model file");
   if (!/^[A-Za-z0-9_]{1,40}$/.test(name)) throw new Error("Invalid model name");
@@ -801,7 +1224,7 @@ export async function convert3DToBRRES(modelPath: string, animation = "", name =
     const obj = join(dir, `${name}.obj`);
     const blender = await runBlenderScript(dir, [resolve(modelPath), obj, "[0,0,0]", "Converted", animation]);
     if (blender.code || !existsSync(obj)) throw new Error(`Blender could not convert the model: ${blender.log.slice(-800)}`);
-    if (existsSync(obj + ".shape.json")) throw new Error("Standalone BRRES conversion does not yet support shape-key animation");
+    warnings.push(...blender.warnings);
     skeletal = existsSync(obj + ".anim.json") ? JSON.parse(await readFile(obj + ".anim.json", "utf8")) as ImportedAnimation : null;
     geometry = obj + ".dae";
     if (!existsSync(geometry)) throw new Error("Blender did not export the model as DAE");
@@ -819,10 +1242,8 @@ export async function convert3DToBRRES(modelPath: string, animation = "", name =
       const toModel = (source: ImportedAnimation): ImportedAnimation => {
         const bones: ImportedAnimation["bones"] = {};
         for (const [sourceName, boneData] of Object.entries(source.bones)) {
-          const normalized = sourceName.replace(/\.(\d+)/g, "_$1");
-          const candidates = model.bones.filter((bone: any) => bone.name === normalized || bone.name.endsWith("_" + normalized));
-          if (candidates.length !== 1) throw new Error(`Converted bone ${sourceName} cannot be matched in the BRRES`);
-          const bone = candidates[0];
+          const bone: any = boneNamed(model.bones as any[], sourceName);
+          if (!bone) throw new Error(`Converted bone ${sourceName} cannot be matched in the BRRES`);
           const rest = new Matrix4().compose(
             new Vector3(...bone.trans),
             new Quaternion().setFromEuler(new Euler(...bone.rot.map((value: number) => value * Math.PI / 180), "ZYX")),
@@ -848,7 +1269,7 @@ export async function convert3DToBRRES(modelPath: string, animation = "", name =
   }
 }
 
-async function importAnimatedModel(data: Uint8Array, objPath: string, target: number[], dir: string) {
+async function importAnimatedModel(data: Uint8Array, objPath: string, target: number[], dir: string, placement: string) {
   const exe = abmattPath()!;
   const before = parseBRRES(data), model = before.models.find((m: any) => m.name === "course") || before.models[0];
   if (!model) throw new Error("The track has no model to patch");
@@ -864,7 +1285,7 @@ async function importAnimatedModel(data: Uint8Array, objPath: string, target: nu
   if (code || !existsSync(join(dir, standaloneName))) throw new Error(`ABMatt could not convert the rigged model: ${(out + "\n" + err).trim().slice(-800)}`);
   const shapeControllers: ShapeController[] = [];
   const standalone = await preserveImportedImageAlpha(new Uint8Array(await readFile(join(dir, standaloneName))), dir, join(dir, "image-alpha"), exe);
-  const merged = await mergeWeightedModel(data, standalone, dir, shapeAnimation, shapeControllers);
+  const merged = await mergeWeightedModel(data, standalone, dir, shapeAnimation, shapeControllers, undefined, placement);
   const patched = await preserveExistingBRRESTextures(data, merged, join(dir, "existing-textures"));
   const after = parseBRRES(patched), next = after.models.find((m: any) => m.name === model.name);
   if (!next || next.objects.length <= model.objects.length) throw new Error(`Weighted merge did not add the animated mesh (${model.objects.length} → ${next?.objects.length})`);
@@ -880,10 +1301,8 @@ async function importAnimatedModel(data: Uint8Array, objPath: string, target: nu
   if (animation) {
   const sampled: ImportedAnimation = { name: animation.name, frames: animation.frames, bones: {} };
   for (const [sourceName, boneData] of Object.entries(animation.bones)) {
-    const normalized = sourceName.replace(/\.(\d+)/g, "_$1");
-    const matches = next.bones.slice(model.bones.length).filter((b: any) => b.name === normalized || b.name.endsWith("_" + normalized));
-    if (matches.length !== 1) throw new Error(`Cannot match imported bone ${sourceName}; model bones: ${next.bones.slice(model.bones.length).map((b: any) => b.name).join(", ")}`);
-    const bone = matches[0];
+    const bone: any = boneNamed(next.bones.slice(model.bones.length).filter((b: any) => b.name !== placement) as any[], sourceName);
+    if (!bone) throw new Error(`Cannot match imported bone ${sourceName}; model bones: ${next.bones.slice(model.bones.length).map((b: any) => b.name).join(", ")}`);
     const rest = new Matrix4().compose(
       new Vector3(...bone.trans),
       new Quaternion().setFromEuler(new Euler(...bone.rot.map((v: number) => v * Math.PI / 180), "ZYX")),
@@ -1080,6 +1499,36 @@ export function worldPositions(model: any, part: any) {
 
 const attrRe = (name: string) => new RegExp(`(["#>\\s\\\\/])${escapeRe(name)}(?=[-"<\\s.])`, "g");
 
+// The corners of a polygon that bones move away from where the file stores them, for foreignPartDae: as
+// stored, where they are and their normals. only: the triangles to take.
+type PosedCorners = { raw: ArrayLike<number>; posed: ArrayLike<number>; normals: Float32Array | null; only?: Set<number> | null };
+function posedCorners(model: any, part: any): PosedCorners | null {
+  if (part.posed === part.positions) return null;
+  const places = new Map<number, number[] | null>();
+  const normals: Float32Array | null = part.normals && Float32Array.from(part.normals);
+  if (normals) for (let i = 0; i < part.mtx.length; i++) {
+    const id = part.mtx[i];
+    if (!places.has(id)) places.set(id, invert34(vertexMatrix(model, id, model.pose)));
+    const back = places.get(id);
+    if (!back) continue;
+    const [x, y, z] = normals.subarray(i * 3, i * 3 + 3);
+    const n = [0, 1, 2].map((axis) => back[axis] * x + back[4 + axis] * y + back[8 + axis] * z), length = Math.hypot(...n) || 1;
+    normals.set(n.map((v) => v / length), i * 3);
+  }
+  return { raw: part.positions, posed: part.posed, normals };
+}
+
+// The file with every bone of a model at the origin, for ABMatt to export the vertices as they are stored.
+function withoutBones(data: Uint8Array, model: any) {
+  const out = data.slice(), view = new DataView(out.buffer, out.byteOffset, out.byteLength), still = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+  for (const bone of model.bones) {
+    view.setUint32(bone.offset + 0x14, bone.flags & ~0x1f);
+    [1, 1, 1, 0, 0, 0, 0, 0, 0].forEach((value, i) => view.setFloat32(bone.offset + 0x20 + i * 4, value));
+    still.forEach((value, i) => { view.setFloat32(bone.offset + 0x70 + i * 4, value); view.setFloat32(bone.offset + 0xa0 + i * 4, value); });
+  }
+  return out;
+}
+
 // Turns ABMatt's Collada export of one polygon from another BRRES into a standalone static mesh
 // that can be patched into a course model: the polygon, its materials and its textures get the
 // new names, joints are dropped (the export holds bind-pose world positions), only the chosen
@@ -1087,6 +1536,7 @@ const attrRe = (name: string) => new RegExp(`(["#>\\s\\\\/])${escapeRe(name)}(?=
 export function foreignPartDae(xml: string, materials: Record<string, any>, opts: {
   polygon: string; name: string; materialNames: Record<string, string>; textureNames: Record<string, string>;
   wanted?: number[][][] | null; delta: number[];
+  corners?: PosedCorners | null;
 }) {
   const geometry = xml.match(new RegExp(`<geometry\\b[^>]*name="${escapeRe(opts.polygon)}"[\\s\\S]*?<\\/geometry>`))?.[0];
   if (!geometry) throw new Error(`ABMatt did not export polygon ${opts.polygon}`);
@@ -1096,7 +1546,8 @@ export function foreignPartDae(xml: string, materials: Record<string, any>, opts
   if (!floats) throw new Error("DAE position array missing");
   const coords = floats[4].trim().split(/\s+/).map(Number);
   if (coords.length !== Number(floats[2]) || coords.length % 3 || !coords.every(Number.isFinite)) throw new Error("Invalid DAE positions");
-  let body = geometry.replace(floatRe, (_m, a, count, b, _values, end) =>
+  const moved: number[] = [], normals: number[] = [], normalId = `${opts.polygon}-NORMAL0`;
+  let body = opts.corners ? geometry : geometry.replace(floatRe, (_m, a, count, b, _values, end) =>
     `${a}${count}${b}${coords.map((v, i) => +(v + opts.delta[i % 3]).toFixed(6)).join(" ")}${end}`);
   const wanted = opts.wanted ? triangleMatcher(opts.wanted) : null;
   let kept = 0;
@@ -1106,8 +1557,30 @@ export function foreignPartDae(xml: string, materials: Record<string, any>, opts
     if (!vertex || !p) throw new Error("DAE triangle indices missing");
     const stride = Math.max(...inputs.map((m) => Number(m[2]))) + 1, vertexOffset = Number(vertex[2]);
     const indices = p[2].trim().split(/\s+/).map(Number), keep: number[] = [];
+    const normal = inputs.find((m) => m[1] === "NORMAL"), turned = opts.corners?.normals && normal;
+    if (opts.corners && indices.length / (stride * 3) !== opts.corners.raw.length / 9) throw new Error("ABMatt exported other triangles than the part has");
     for (let t = 0; t < indices.length / (stride * 3); t++) {
       const tuple = indices.slice(t * stride * 3, (t + 1) * stride * 3);
+      if (opts.corners) {
+        // Each corner gets a point of its own, where the bones put it.
+        const { raw, posed, only } = opts.corners, used = new Set<number>();
+        if (only && !only.has(t)) continue;
+        for (let k = 0; k < 3; k++) {
+          const at = tuple[k * stride + vertexOffset] * 3;
+          const corner = [0, 1, 2].find((c) => !used.has(c) && [0, 1, 2].every((axis) => Math.abs(raw[(t * 3 + c) * 3 + axis] - coords[at + axis]) <= MATCH_TOLERANCE));
+          if (corner === undefined) throw new Error("ABMatt exported the triangles of this part in another order");
+          used.add(corner);
+          const from = (t * 3 + corner) * 3;
+          tuple[k * stride + vertexOffset] = moved.length / 3;
+          for (let axis = 0; axis < 3; axis++) moved.push(posed[from + axis] + opts.delta[axis]);
+          if (turned) {
+            tuple[k * stride + Number(normal![2])] = normals.length / 3;
+            for (let axis = 0; axis < 3; axis++) normals.push(opts.corners.normals![from + axis]);
+          }
+        }
+        keep.push(...tuple);
+        continue;
+      }
       if (wanted && !wanted.take(Array.from({ length: 3 }, (_, k) => coords.slice(tuple[k * stride + vertexOffset] * 3, tuple[k * stride + vertexOffset] * 3 + 3)))) continue;
       keep.push(...tuple);
     }
@@ -1118,6 +1591,10 @@ export function foreignPartDae(xml: string, materials: Record<string, any>, opts
       .replace(p[0], `${p[1]}${keep.join(" ")}${p[3]}`);
   });
   if (!kept) throw new Error("No triangles of this part were found in the export");
+  for (const [id, values] of [[posId, moved], [normalId, normals]] as const) if (values.length) {
+    body = body.replace(new RegExp(`(<float_array id="${escapeRe(id)}-array" count=")\\d+(">)[\\s\\S]*?(<\\/float_array>)`), (_m, a, b, end) => `${a}${values.length}${b}${values.map((v) => +v.toFixed(6)).join(" ")}${end}`)
+      .replace(new RegExp(`(<accessor source="#${escapeRe(id)}-array" count=")\\d+(")`), (_m, a, b) => `${a}${values.length / 3}${b}`);
+  }
   if (wanted?.left) throw new Error("Could not match every triangle of the selected piece");
   body = body.replace(attrRe(opts.polygon), (_m, before) => `${before}${opts.name}`);
 
@@ -1211,13 +1688,16 @@ export async function importBRRESPart(data: Uint8Array, sourceData: Uint8Array, 
   const before = parseBRRES(data), model = before.models.find((m: any) => m.name === "course") || before.models[0];
   if (!model) throw new Error("The track model contains no 3D model");
 
-  const world = worldPositions(sourceModel, part);
+  // Parts of a skeleton are copied as they are shown, standing still.
+  const corners = posedCorners(sourceModel, part);
+  const world = corners ? part.posed : worldPositions(sourceModel, part);
   let wanted: number[][][] | null = null, triangles = Array.from({ length: part.triangles }, (_, t) => t);
   if (opts.pieceCenter || opts.triangles?.length) {
     const piece = selectPiece(part, opts.pieceCenter || [0, 0, 0], opts.triangles);
     if (piece.triangles.length < part.triangles) {
       triangles = piece.triangles;
-      wanted = triangles.map((t) => trianglePoints(world, t));
+      if (corners) corners.only = new Set(triangles);
+      else wanted = triangles.map((t) => trianglePoints(world, t));
     }
   }
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -1262,7 +1742,7 @@ export async function importBRRESPart(data: Uint8Array, sourceData: Uint8Array, 
 
   const dir = await mkdtemp(join(tmpdir(), "mkwii-model-part-"));
   try {
-    await writeFile(join(dir, "source.brres"), await staticBRRESModelSource(sourceData, join(dir, "static-source")));
+    await writeFile(join(dir, "source.brres"), await staticBRRESModelSource(corners ? withoutBones(sourceData, sourceModel) : sourceData, join(dir, "static-source")));
     await runAbmatt(exe, dir, `convert source.brres to part.dae include ${opts.part}`, "source.brres", false);
     const daeName = existsSync(join(dir, "part.dae")) ? "part" : `part-${opts.model}`;
     if (!existsSync(join(dir, `${daeName}.dae`))) throw new Error(`ABMatt did not export model ${opts.model}`);
@@ -1270,7 +1750,7 @@ export async function importBRRESPart(data: Uint8Array, sourceData: Uint8Array, 
     const materialJson = existsSync(join(dir, `${daeName}.json`)) ? JSON.parse(await readFile(join(dir, `${daeName}.json`), "utf8")) : {};
     // Texture-swap animations (PAT0) need every frame's texture too.
     for (const mat of Object.keys(materialMap)) for (const frame of materialJson[mat]?.pat0?.frames || []) addTexture(frame.texture);
-    const prepared = foreignPartDae(xml, materialJson, { polygon: opts.part, name, materialNames: materialMap, textureNames: textureMap, wanted, delta });
+    const prepared = foreignPartDae(xml, materialJson, { polygon: opts.part, name, materialNames: materialMap, textureNames: textureMap, wanted, delta, corners });
     for (const material of Object.values(prepared.json) as any[]) delete material.pat0;
     const work = join(dir, "work");
     await mkdir(join(work, "maps"), { recursive: true });
@@ -1371,6 +1851,10 @@ export async function deleteBRRESModel(data: Uint8Array, modelName: string, part
   const part = model?.objects.find((o: any) => o.name === partName);
   if (!part?.triangles) throw new Error("Model polygon not found");
   const selected = selectPiece(part, sourceCenter, triangles);
+  // In the file itself when there is room: ABMatt writes the whole model again, and refuses one with a skeleton.
+  const direct = removeBRRESTriangles(data, modelName, partName, selected.triangles);
+  if (direct) return direct;
+  if (model.weights.size) throw new Error("This piece cannot be taken out of a model with a skeleton: delete the whole model instead");
   const dir = await mkdtemp(join(tmpdir(), "mkwii-model-delete-"));
   try {
     await writeFile(join(dir, "course_model.brres"), await staticBRRESModelSource(data, join(dir, "patch-source")));
@@ -1595,7 +2079,8 @@ export async function importOBJModel(data: Uint8Array, objPath: string, target: 
     const output = [`mtllib ${importedMtls.join(" ")}`, `o ${unique}`];
     if (!hasMaterial) output.push(`usemtl ${renameMaterial("imported")}`);
     for (const line of lines) {
-      if (/^(mtllib|o|g)\s+/i.test(line)) continue;
+      // Loose lines and points draw nothing, and ABMatt cannot read them.
+      if (/^(mtllib|o|g|l|p)\s+/i.test(line)) continue;
       if (/^v\s/.test(line)) {
         const v = vertices[vertexIndex++];
         const color = vertexColors ? line.split(/\s+#/)[0].split(/\s+/).slice(4, 8).map(Number) : [];

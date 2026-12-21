@@ -33,7 +33,7 @@ async function addSceneryFiles(out: any, tree: any, coursesFolder: string, progr
 // The files the game loads from the track for its objects (itembox.brres for the item boxes…), copied
 // from the game's tracks: every track archive has its own copy, and the game does not look elsewhere.
 // Without them the game stops on an error when it loads the object, and then shows nothing.
-async function addObjectFiles(out: any, tree: any, coursesFolder: string, progress?: (text: string) => void) {
+export async function addObjectFiles(out: any, tree: any, coursesFolder: string, progress?: (text: string) => void) {
   const needed = () => [...new Set<string>(out.kmp.GOBJ.flatMap((o: any) => OBJECT_FILES[o.objectId] || []))].filter((path) => !findFile(tree, path));
   if (!needed().length) return;
   progress?.("Copying the objects' files from the game's tracks…");

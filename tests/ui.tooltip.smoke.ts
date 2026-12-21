@@ -18,7 +18,7 @@ try {
     worker.onmessage = (e) => e.data?.type === "ready" && done(e.data.port);
     worker.postMessage({ type: "start", token: "tooltips", settingsDir: testDir });
   });
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 940 });
   const errors: string[] = [];

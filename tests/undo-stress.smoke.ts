@@ -14,7 +14,7 @@ const port: number = await new Promise((resolve) => {
   worker.onmessage = (e) => e.data?.type === "ready" && resolve(e.data.port);
   worker.postMessage({ type: "start", token: "undo-stress", settingsDir });
 });
-const browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true,
+const browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true,
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 const page = await browser.newPage();
 await page.setViewport({ width: 1500, height: 950 });

@@ -9,7 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { api, FILTERS, hasBackend } from "../../../js/api.js";
 import { parseU8, buildU8, listFiles, findFile, newSzsTree, setFilePath } from "../../../js/formats/u8.js";
-import { clearBRRESPolygon, parseBRRES, replaceBRRESTexture, setCHR0Loop, translateBRRESPart } from "../../../js/formats/brres.js";
+import { clearBRRESPolygon, parseBRRES, replaceBRRESTexture, setCHR0Loop } from "../../../js/formats/brres.js";
+import { moveModelParts, wholeParts } from "../../../js/editor/model-move.js";
 import { BrresModelBuilder, bindCHR, applyCHRFrame } from "../../../js/editor/brresmodel.js";
 import { setBRRESBoneRestTransform } from "../../../js/editor/brres-bones.js";
 import { exportBRRESModelGLB } from "../../../js/editor/brres-export.js";
@@ -314,12 +315,13 @@ export function AssetEditorDialog({ close, initialCategory, initialArchive, init
       if (/\.(fbx|gltf|glb|dae|blend)$/i.test(file.path)) {
         const choices = await api.modelAnimations(file.path);
         if (choices.length) {
-          const choice = await dialogs.open<string>("animationChoice", { file: file.name, animations: choices, purpose: "convert" });
+          const choice = await dialogs.open<string>("animationChoice", { file: file.name, animations: choices, purpose: "convert", source: { path: file.path } });
           if (choice === null) return;
           animation = choice;
         }
       }
-      const converted = await api.convertModelBRRES(file.path, animation);
+      const { data: converted, warnings } = await api.convertModelBRRES(file.path, animation);
+      if (warnings.length) toast.warning("The model was changed to fit the game", { description: warnings.join("\n"), duration: 15000 });
       const result = parseBRRES(converted);
       const stem = file.name.replace(/\.[^.]+$/, "");
       const saved = await editor.exportBytes(`${stem}.brres`, FILTERS.brres, converted, "Export converted BRRES");
@@ -334,16 +336,16 @@ export function AssetEditorDialog({ close, initialCategory, initialArchive, init
     if (!file.path) throw new Error("Import requires a model file on disk");
     const names = models[0].objects.map((part: any) => part.name);
     let animation = "";
-    if (/\.(fbx|gltf|glb|dae)$/i.test(file.path)) {
+    if (/\.(fbx|gltf|glb|dae|blend)$/i.test(file.path)) {
       const choices = await api.modelAnimations(file.path);
       if (choices.length) {
-        const choice = await dialogs.open<string>("animationChoice", { file: file.name, animations: choices });
+        const choice = await dialogs.open<string>("animationChoice", { file: file.name, animations: choices, source: { path: file.path } });
         if (choice === null) return null;
         animation = choice;
       }
     }
     const result = await api.import3DModel(bytes, file.path, [0, 0, 0], animation);
-    if (result.warnings.length) toast.warning("Some textures were not imported", { description: result.warnings.join("\n"), duration: 15000 });
+    if (result.warnings.length) toast.warning("The model was changed to fit the game", { description: result.warnings.join("\n"), duration: 15000 });
     let next = result.data;
     const imported = parseBRRES(next).models[0];
     if (!imported || imported.objects.length <= names.length) throw new Error("The imported file added no model parts");
@@ -367,10 +369,10 @@ export function AssetEditorDialog({ close, initialCategory, initialArchive, init
     const file = await api.openFile(FILTERS.brres, "Choose an animation BRRES");
     if (!file) return null;
     const donor = parseBRRES(file.data);
-    const choices = [...donor.chr.keys()].map((name) => [name, name] as [string, string]);
+    const choices = [...donor.chr.values()].map((chr: any) => ({ name: chr.name, frames: chr.frames }));
     if (!choices.length) throw new Error("The source has no CHR0 animations");
-    const picked = await dialogs.form({ title: "Import CHR0 animation", fields: [{ key: "name", label: "Animation", type: "select", value: choices[0][0], options: choices }], confirmLabel: "Import" });
-    return picked ? api.importResourceAnimation(bytes, file.data, String(picked.name)) : null;
+    const picked = await dialogs.open<string>("animationChoice", { file: file.name, animations: choices, purpose: "animation", source: { brres: parsed, model: model || models[0], donor } });
+    return picked ? api.importResourceAnimation(bytes, file.data, picked) : null;
   });
   const editBone = async (key: "trans" | "rot" | "scale") => {
     const bone = model?.bones[boneIndex];
@@ -462,7 +464,11 @@ export function AssetEditorDialog({ close, initialCategory, initialArchive, init
                   <span title={!patchableModel ? "ABMatt cannot patch this game model; use Replace BRRES above" : partIndex < 0 ? "Select a polygon above" : "Replace this polygon from another BRRES"}><Button size="sm" variant="secondary" disabled={!!busy || !patchableModel || partIndex < 0} onClick={replacePart}>Replace selected part…</Button></span>
                   <span title={partIndex < 0 ? "Select a polygon above" : "Move the selected polygon"}><Button size="sm" variant="secondary" disabled={!!busy || partIndex < 0} onClick={async () => {
                     const values = await dialogs.form({ title: "Move model part", fields: ["X", "Y", "Z"].map((axis) => ({ key: axis, label: axis, type: "number" as const, value: 0, step: 1 })) });
-                    if (values) run("Moving model part…", async () => translateBRRESPart(bytes, model.name, partIndex, [Number(values.X), Number(values.Y), Number(values.Z)]));
+                    if (values) run("Moving model part…", async () => {
+                      const move = { center: [0, 0, 0], translation: [Number(values.X), Number(values.Y), Number(values.Z)] }, part = wholeParts(model, [partIndex]);
+                      const first: any = moveModelParts(bytes, model.name, part, move);
+                      return first.data || (moveModelParts(await api.addParentBones(bytes, model.name, first.parents), model.name, part, move) as any).data;
+                    });
                   }}>Move part…</Button></span>
                   <span title={partIndex < 0 ? "Select a polygon above" : "Positions and texture coordinates of the selected polygon, value by value"}><Button size="sm" variant="secondary" disabled={!!busy || partIndex < 0} onClick={() => run("Editing vertices…", async () => await dialogs.open("vertexEditor", { brres: bytes, modelName: model.name, partName: model.objects[partIndex]?.name }) as Uint8Array | null)}>Vertices and UVs…</Button></span>
                 </div></>}

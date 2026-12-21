@@ -11,6 +11,12 @@ export const SURFACES = {
   curb: { label: 'Red and white kerb', color: [.9, .9, .85] },
   checker: { label: 'Start line', color: [.95, .95, .95] },
   boost: { label: 'Boost arrows', color: [1, .6, 0] },
+  ice: { label: 'Ice', color: [.66, .82, .93] },
+  mud: { label: 'Mud', color: [.34, .24, .15] },
+  lava: { label: 'Lava', color: [.92, .35, .07] },
+  light: { label: 'Lamp light', color: [1, .95, .75] },
+  paint: { label: 'White paint', color: [.95, .95, .92] },
+  yellow: { label: 'Yellow paint', color: [.95, .78, .15] },
 };
 export const MATERIAL_ROLES = {
   road: { label: 'Road', surface: 'asphalt' },
@@ -22,6 +28,14 @@ export const MATERIAL_ROLES = {
   terrain: { label: 'Ground below the track', surface: 'grass' },
   startline: { label: 'Start line', surface: 'checker' },
   boost: { label: 'Boost panels', surface: 'boost' },
+  // Only on tracks that use them: surface zones, tunnels and street lamps (Effects).
+  ice: { label: 'Ice', surface: 'ice', optional: true },
+  dirtroad: { label: 'Dirt road', surface: 'dirt', optional: true },
+  sandroad: { label: 'Sand', surface: 'sand', optional: true },
+  mud: { label: 'Mud', surface: 'mud', optional: true },
+  lava: { label: 'Lava', surface: 'lava', optional: true },
+  lamp: { label: 'Street lamps', surface: 'light', optional: true },
+  marking: { label: 'Centre line', surface: 'paint', optional: true },
 };
 export const TRACK_STYLES = {
   circuit: { label: 'Asphalt circuit', description: 'Asphalt, grass verges, red and white kerbs and concrete walls.', surfaces: {}, colors: ['#45464a', '#477329', '#b8b9b2'] },

@@ -2,7 +2,7 @@
 // (collision triangles, visual model, and a complete KMP with routes, checkpoints and respawns).
 
 import { emptyKMP, make } from '../formats/kmp.js';
-import { trackMaterials } from './track-styles.js';
+import { trackMaterials, MATERIAL_ROLES } from './track-styles.js';
 import { smoothRoadGrades } from './road-grades.js';
 import { startGridWidths, uncoveredStartGrid } from './start-grid.js';
 import { fitFreehand } from './freehand.js';
@@ -42,7 +42,14 @@ export const DEFAULT_PARAMS = {
   autoBridges: false,
   trickable: true,
   fallDepth: 4000,
+  zones: [],            // stretches of another surface: { from, to, kind } (SURFACE_ZONES)
+  weather: 'none',      // WEATHER
+  lamps: 'none',        // LAMP_SPACING
+  centreLine: 'none',   // CENTRE_LINES: a line painted along the middle of the road
+  kerbs: true,          // painted kerbs along the edges of the road
 };
+
+export const CENTRE_LINES = { none: 'None', dashed: 'Dashed', solid: 'Solid', double: 'Double' };
 
 // Ready-made shapes (control points in world units; y = height).
 export const PRESETS = {
@@ -145,17 +152,21 @@ function ring(n, rx, rz, height, radius = () => 1) {
 
 // Centripetal Catmull-Rom avoids loops and cusps between unevenly spaced
 // control points (common when drawing by hand), then resamples by distance.
-export function sampleSpline(points, step, maxSamples = 32768) {
+// open: a road with two ends (the street creator), from the first point to the last; its samples
+// include both ends.
+export function sampleSpline(points, step, maxSamples = 32768, open = false) {
   const n = points.length;
-  if (n < 3) return { samples: [], length: 0 };
-  const P = (i) => points[(i + n) % n];
-  const dense = [], denseParameters = [], corners = points.map((_, i) => curveCorner(points, i));
-  for (let i = 0; i < n; i++) {
+  if (n < (open ? 2 : 3)) return { samples: [], length: 0 };
+  // Past an end of an open road, its last stretch goes on straight.
+  const beyond = (a, b) => ({ ...a, x: 2 * a.x - b.x, y: 2 * a.y - b.y, z: 2 * a.z - b.z });
+  const P = open ? (i) => i < 0 ? beyond(points[0], points[1]) : i >= n ? beyond(points[n - 1], points[n - 2]) : points[i] : (i) => points[(i + n) % n];
+  const dense = [], denseParameters = [], corners = points.map((_, i) => open && (i === 0 || i === n - 1) ? null : curveCorner(points, i));
+  for (let i = 0; i < (open ? n - 1 : n); i++) {
     const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
     const interval = (a, b) => Math.max(.001, Math.sqrt(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)));
     const d0 = interval(p0, p1), d1 = interval(p1, p2), d2 = interval(p2, p3);
     const a = corners[i], b = corners[(i + 1) % n];
-    const marks = Array.from({ length: 40 }, (_, s) => s / 40);
+    const marks = Array.from({ length: open && i === n - 2 ? 41 : 40 }, (_, s) => s / 40);
     // Keep small requested arcs round as well as long ones. Include both joins
     // explicitly rather than letting uniform subdivisions cut across them.
     if (a) for (let s = 1; s <= 32; s++) marks.push(a.after * s / 32);
@@ -179,20 +190,23 @@ export function sampleSpline(points, step, maxSamples = 32768) {
       dense.push(s); denseParameters.push(i + t);
     }
   }
-  dense.push(dense[0]);
-  denseParameters.push(n);
+  if (!open) {
+    dense.push(dense[0]);
+    denseParameters.push(n);
+  }
   let total = 0;
   const cum = [0];
   for (let i = 1; i < dense.length; i++) {
     total += Math.hypot(dense[i][0] - dense[i - 1][0], dense[i][1] - dense[i - 1][1], dense[i][2] - dense[i - 1][2]);
     cum.push(total);
   }
-  const count = Math.min(maxSamples, Math.max(8, Math.round(total / step)));
+  const count = Math.min(maxSamples, Math.max(open ? 2 : 8, Math.round(total / step)));
   const out = [], parameters = [];
   let j = 1;
-  for (let i = 0; i < count; i++) {
-    const d = (i / count) * total;
-    while (cum[j] < d) j++;
+  // An open road's last sample is its end.
+  for (let i = 0; i < (open ? count + 1 : count); i++) {
+    const d = Math.min(total, (i / count) * total);
+    while (j < cum.length - 1 && cum[j] < d) j++;
     const t = (d - cum[j - 1]) / (cum[j] - cum[j - 1] || 1);
     const a = dense[j - 1], b = dense[j];
     out.push([0, 1, 2, 3].map((k) => a[k] + (b[k] - a[k]) * t));
@@ -207,9 +221,10 @@ export function pointsFromStroke(stroke, options = {}) {
 }
 
 // Same layout driven the other way round (the start point stays first).
-export function reverseLayout(points) {
-  // Driven the other way, the edge on the left is the one that was on the right.
-  return [points[0], ...points.slice(1).reverse()].map((p) => ({ ...p, ...(p.bank ? { bank: -p.bank } : {}) }));
+export function reverseLayout(points, open = false) {
+  // Driven the other way, the edge on the left is the one that was on the right. An open road
+  // starts from its other end.
+  return (open ? [...points].reverse() : [points[0], ...points.slice(1).reverse()]).map((p) => ({ ...p, ...(p.bank ? { bank: -p.bank } : {}) }));
 }
 
 // What was placed along the lap, for the layout after reverseLayout: the same places on the road,
@@ -252,13 +267,15 @@ const ROAD_STRIP = 600;
 // so the road before and after it stays as drawn, and so does the start line (the samples near 0:
 // a bend right at the start is the starting grid's problem, pointed out by layoutIssues). Returns
 // whether it changed.
-function easeTurns(samples, minRadius) {
+function easeTurns(samples, minRadius, open = false) {
   const n = samples.length, keep = 3;
   if (n < 12) return false;
   const x = Float64Array.from(samples, (p) => p[0]), z = Float64Array.from(samples, (p) => p[2]);
   const len = new Float64Array(n), heading = new Float64Array(n), turn = new Float64Array(n);
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
+    // An open road's last sample goes on the way it came.
+    const j = open && i === n - 1 ? i : (i + 1) % n;
+    if (j === i) { len[i] = len[i - 1]; heading[i] = heading[i - 1]; continue; }
     len[i] = Math.hypot(x[j] - x[i], z[j] - z[i]);
     heading[i] = Math.atan2(z[j] - z[i], x[j] - x[i]);
   }
@@ -305,16 +322,16 @@ function easeTurns(samples, minRadius) {
   }
   for (let i = 0; i < n; i++) { samples[i][0] = x[i]; samples[i][2] = z[i]; }
   if (!changed) return false;
-  // Even spacing again, from the same first sample (the start line).
-  const distance = [0];
-  for (let i = 1; i <= n; i++) {
+  // Even spacing again, from the same first sample (the start line; both ends of an open road).
+  const last = open ? n - 1 : n, distance = [0];
+  for (let i = 1; i <= last; i++) {
     const a = samples[i - 1], b = samples[i % n];
     distance.push(distance[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
   }
-  const total = distance[n], copy = samples.map((s) => [...s]);
+  const total = distance[last], copy = samples.map((s) => [...s]);
   let j = 1;
-  for (let i = 1; i < n; i++) {
-    const d = (i / n) * total;
+  for (let i = 1; i < (open ? n - 1 : n); i++) {
+    const d = (i / last) * total;
     while (distance[j] < d) j++;
     const a = copy[j - 1], b = copy[j % n], t = (d - distance[j - 1]) / (distance[j] - distance[j - 1] || 1);
     samples[i] = a.map((value, c) => value + (b[c] - value) * t);
@@ -372,24 +389,28 @@ export function trackSamples(points, params = {}) {
   const P = { ...DEFAULT_PARAMS, ...params };
   // Drawing, 3D/model building and layout checks share the same geometry.
   // Item/texture edits must not repeat the vertical constraint solver.
-  const cacheKey = JSON.stringify([points, P.roadWidth, P.offroadWidth, P.wallHeight, P.step, P.autoBridges]);
+  const open = !!P.open, street = !!P.street;
+  const cacheKey = JSON.stringify([points, P.roadWidth, P.offroadWidth, P.wallHeight, P.step, P.autoBridges, open, street]);
   if (sampleCache.has(cacheKey)) return copySamples(sampleCache.get(cacheKey));
-  const { samples: raw, length, parameters } = sampleSpline(points, P.step, MAX_TRACK_SAMPLES);
+  const { samples: raw, length, parameters } = sampleSpline(points, P.step, MAX_TRACK_SAMPLES, open);
   const n = raw.length;
-  const sampleStep = Math.round(length / P.step) > MAX_TRACK_SAMPLES ? length / n : P.step;
+  const sampleStep = Math.round(length / P.step) > MAX_TRACK_SAMPLES ? length / Math.max(1, open ? n - 1 : n) : P.step;
   P.step = sampleStep;
   if (!n) return { samples: raw, length, bridges: [], crossings: [], flattened: [], unreached: [] };
   // [x, y, z, width, start grid, steepest grade, bank]
   const samples = raw.map((s, i) => [...s, 0, ...pointSettings(points, parameters[i])]);
   // Each round leaves smaller gaps to spread: a few rounds bring the bends close to the radius.
-  for (let round = 0; round < 6 && easeTurns(samples, MIN_TURN_RADIUS * P.roadWidth); round++);
+  for (let round = 0; round < 6 && easeTurns(samples, MIN_TURN_RADIUS * P.roadWidth, open); round++);
   // The sample closest to each control point, and the height asked for there.
   const asked = points.map((p, k) => {
     let best = 0;
     for (let i = 1; i < n; i++) if (Math.abs(parameters[i] - k) < Math.abs(parameters[best] - k)) best = i;
     return { i: best, y: p.y };
   });
-  const startGuard = prepareStartGrid(samples, P);
+  // A road added to a track has no starting grid. The ends of an open one stay at the height asked
+  // for there (s[4] = 1 keeps a sample's height): where it meets the track.
+  const startGuard = street ? samples.map((s, i) => { s[4] = open && (i === 0 || i === n - 1) ? 1 : 0; return 1; }) : prepareStartGrid(samples, P);
+  if (street && open) for (const end of [0, n - 1]) samples[end][1] = points[end === 0 ? 0 : points.length - 1].y;
   const run = (i) => Math.hypot(samples[(i + 1) % n][0] - samples[i][0], samples[(i + 1) % n][2] - samples[i][2]) || P.step;
   const flattened = [];
   // Steep slopes: heights relaxed forwards and backwards until no step is steeper than MAX_SLOPE.
@@ -397,6 +418,8 @@ export function trackSamples(points, params = {}) {
     let changed = false;
     for (let k = 0; k < 2 * n; k++) {
       const forward = k < n, i = forward ? k : 2 * n - 1 - k, j = forward ? (i + 1) % n : (i - 1 + n) % n;
+      if (open && (forward ? i === n - 1 : i === 0)) continue;
+      if (samples[j][4] === 1 && street) continue;
       const limit = MAX_SLOPE * run(forward ? i : j);
       const dy = samples[j][1] - samples[i][1];
       if (Math.abs(dy) > limit + 1e-6) {
@@ -408,15 +431,18 @@ export function trackSamples(points, params = {}) {
     if (!changed) break;
   }
   const intersections = centrelineCrossings(samples, P);
-  const bridges = P.autoBridges ? liftCrossings(samples, P, startGuard, intersections) : [];
-  const clearancePairs = P.autoBridges ? crossingPairs(samples, P, new Float64Array(n), intersections, false) : [];
+  // Bridges lift whole stretches round the loop: not on a road with ends.
+  const bridging = P.autoBridges && !open;
+  const bridges = bridging ? liftCrossings(samples, P, startGuard, intersections) : [];
+  const clearancePairs = bridging ? crossingPairs(samples, P, new Float64Array(n), intersections, false) : [];
   smoothRoadGrades(samples, P, clearancePairs);
   const crossings = thin(lowCrossings(samples, P, intersections), P.roadWidth * 2);
   // Points whose height the road does not reach: the slope allowed there is too gentle for the
   // distance to the next points (not at the start, which is kept flat, nor where a bridge lifts it).
   const unreached = asked.filter(({ i, y }) => startGuard[i] === 1 && Math.abs(samples[i][1] - y) > 300 && !(P.autoBridges && samples[i][1] > y))
     .map(({ i }) => [samples[i][0], samples[i][2]]);
-  const heightOffset = Math.max(TRACK_BASE_HEIGHT, 1000 - samples.reduce((lowest, s) => Math.min(lowest, s[1]), Infinity));
+  // A road added to a track is where it is drawn, in the track's own heights.
+  const heightOffset = street ? 0 : Math.max(TRACK_BASE_HEIGHT, 1000 - samples.reduce((lowest, s) => Math.min(lowest, s[1]), Infinity));
   for (const s of samples) s[1] += heightOffset;
   const result = { samples, length, sampleStep, bridges, crossings, heightOffset, flattened: thin(flattened, P.roadWidth), unreached };
   if (sampleCache.size >= 4) sampleCache.delete(sampleCache.keys().next().value);
@@ -479,15 +505,17 @@ function liftCrossings(samples, P, startGuard, intersections) {
 // samples `k` steps before and after; the smallest radius nearby is used, so edges stay smooth.
 function turns(samples, P) {
   const n = samples.length, k = Math.max(1, Math.round(1200 / P.step));
+  // On an open road, the samples near an end are measured with what there is on their side.
+  const at = (i) => P.open ? samples[Math.max(0, Math.min(n - 1, i))] : samples[((i % n) + n) % n];
   const raw = samples.map((b, i) => {
-    const a = samples[(i - k + n) % n], c = samples[(i + k) % n];
+    const a = at(i - k), c = at(i + k);
     const ab = Math.hypot(b[0] - a[0], b[2] - a[2]), bc = Math.hypot(c[0] - b[0], c[2] - b[2]), ca = Math.hypot(a[0] - c[0], a[2] - c[2]);
     const cross = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
     return { radius: Math.abs(cross) > 1e-6 ? (ab * bc * ca) / (2 * Math.abs(cross)) : Infinity, side: cross < 0 ? 1 : -1 };
   });
   return raw.map((t, i) => {
     let radius = t.radius;
-    for (let d = -3; d <= 3; d++) radius = Math.min(radius, raw[(i + d + n) % n].radius);
+    for (let d = -3; d <= 3; d++) radius = Math.min(radius, raw[P.open ? Math.max(0, Math.min(n - 1, i + d)) : (i + d + n) % n].radius);
     return { radius, side: t.side };
   });
 }
@@ -501,7 +529,7 @@ function turns(samples, P) {
 // - a very short track (warning).
 export function layoutIssues(points, params = {}) {
   const P = { ...DEFAULT_PARAMS, ...params };
-  if (points.length < 3) return [{ level: 'error', message: 'A track needs at least 3 points.', at: [] }];
+  if (P.open ? points.length < 2 : points.length < 3) return [{ level: 'error', message: P.open ? 'A road needs at least 2 points.' : 'A track needs at least 3 points.', at: [] }];
   const { samples, length, sampleStep, bridges, crossings, flattened, unreached } = trackSamples(points, P);
   P.step = sampleStep;
   const issues = [];
@@ -512,6 +540,10 @@ export function layoutIssues(points, params = {}) {
   if (tight.length) issues.push({ level: 'info', message: 'Some turns are tighter than the road is wide (blue marks): the inside of the turn is made narrower there so the road does not fold over. Spread the points of the turn for a wider road.', at: thin(tight, P.roadWidth) });
   if (flattened.length) issues.push({ level: 'info', message: 'Some slopes are too steep to climb (blue marks): the height change is spread over a longer stretch.', at: flattened });
   if (unreached.length) issues.push({ level: 'info', message: `${unreached.length === 1 ? 'A point does' : 'Some points do'} not reach ${unreached.length === 1 ? 'its' : 'their'} height (blue marks): the steepest slope allowed there is too gentle for the distance to the next points. Raise Steepest slope, or move the points further apart.`, at: thin(unreached, P.roadWidth) });
+  if (P.street) {
+    if (length < 1000) issues.push({ level: 'error', message: 'The road is too short. Make it at least 1000 units long.', at: [] });
+    return issues;
+  }
   const missingGrid = uncoveredStartGrid(roadFrames(samples, P));
   if (missingGrid.length) issues.push({ level: 'error', fix: 'start', message: 'The start line is on a bend: the starting grid of twelve karts lines up straight behind it, and some would be off the road (red marks). Move the start to a straighter part; the shape stays as drawn.', at: thin(missingGrid.map((p) => [p[0], p[2]]), P.roadWidth) });
   if (length < 20000) issues.push({ level: 'error', message: 'The layout is too short for the twelve-kart starting straight. Make it larger (at least 20000 units long).', at: [] });
@@ -569,9 +601,10 @@ function thin(list, spacing) {
 export function roadFrames(samples, params = {}) {
   const P = { ...DEFAULT_PARAMS, ...params };
   const n = samples.length;
-  const tilts = bankTilts(samples, P);
+  const tilts = bankTilts(samples, P), open = !!P.open;
   let frames = samples.map((s, i) => {
-    const a = samples[(i - 1 + n) % n], b = samples[(i + 1) % n];
+    // The ends of an open road point the way its first and last stretches go.
+    const a = open && i === 0 ? s : samples[(i - 1 + n) % n], b = open && i === n - 1 ? s : samples[(i + 1) % n];
     const incoming = Math.hypot(s[0] - a[0], s[2] - a[2]) || 1, outgoing = Math.hypot(b[0] - s[0], b[2] - s[2]) || 1;
     let tx = (s[0] - a[0]) / incoming + (b[0] - s[0]) / outgoing, tz = (s[2] - a[2]) / incoming + (b[2] - s[2]) / outgoing;
     if (Math.hypot(tx, tz) < 1e-6) { tx = b[0] - s[0]; tz = b[2] - s[2]; }
@@ -588,14 +621,15 @@ export function roadFrames(samples, params = {}) {
       L: at(hl), R: at(-hr), LO: at(hl + ol), RO: at(-hr - or),
     };
   });
-  const grid = startGridWidths(frames, samples);
+  // A road added to a track has no starting grid to make room for.
+  const grid = P.street ? frames.map(() => [0, 0]) : startGridWidths(frames, samples);
   frames = frames.map((f, i) => {
     const hl = Math.max(f.hl, grid[i][0]), hr = Math.max(f.hr, grid[i][1]);
     return { ...f, hl, hr, half: (hl + hr) / 2 };
   });
   const widths = frames.map((f) => [f.hl + f.ol, f.hr + f.or]);
   limitRoadClearance(frames, widths, P);
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < (open ? n - 1 : n); i++) {
     const j = (i + 1) % n, f = frames[i], g = frames[j], dx = g.c[0] - f.c[0], dz = g.c[2] - f.c[2];
     const forwardF = Math.max(0, dx * f.t[0] + dz * f.t[1]), forwardG = Math.max(0, dx * g.t[0] + dz * g.t[1]);
     for (let k = 0; k < 2; k++) {
@@ -607,14 +641,14 @@ export function roadFrames(samples, params = {}) {
     }
   }
   const safeWidths = P.offroadWidth > 0 ? null : widths.map((w) => [...w]);
-  smoothRoadWidths(frames, widths);
+  smoothRoadWidths(frames, widths, { open });
   // Without a shoulder, the asphalt itself must retain the safe grid apron.
   if (safeWidths) for (let i = 0; i < n; i++) for (let side = 0; side < 2; side++)
     widths[i][side] = Math.max(widths[i][side], Math.min(safeWidths[i][side], grid[i][side]));
   // Prefer narrowing the shoulder, then smooth the asphalt independently.
   // Otherwise switching between the two limits makes the road/grass seam kink.
   const asphalt = samples.map((s) => [P.roadWidth * Math.max(.1, s[3]) / 2, P.roadWidth * Math.max(.1, s[3]) / 2]);
-  if (P.offroadWidth > 0) smoothRoadWidths(frames, asphalt, { limits: widths.map((w) => [w[0] * .96, w[1] * .96]), floors: grid });
+  if (P.offroadWidth > 0) smoothRoadWidths(frames, asphalt, { open, limits: widths.map((w) => [w[0] * .96, w[1] * .96]), floors: grid });
   else for (let i = 0; i < n; i++) asphalt[i] = [...widths[i]];
   return frames.map((f, i) => {
     const at = (d) => [f.c[0] + f.left[0] * d, f.c[1] + d * f.tilt, f.c[2] + f.left[1] * d];
@@ -643,13 +677,123 @@ function bankTilts(samples, P) {
   });
 }
 
+// Stretches of the road with another surface, as { from, to, kind } (from and to: 0..1 along the
+// road; on a closed road from > to goes on past the start). The game's own collision types.
+export const SURFACE_ZONES = {
+  ice: { label: 'Ice', flag: 0x0005, mat: 'ice' },
+  dirt: { label: 'Dirt road', flag: 0x0001, mat: 'dirtroad' },
+  sand: { label: 'Sand', flag: 0x0002, mat: 'sandroad', noTrick: true },
+  mud: { label: 'Mud', flag: 0x0004, mat: 'mud', noTrick: true },
+  ramp: { label: 'Boost ramp', flag: 0x0007, mat: 'boost', noTrick: true },
+  lava: { label: 'Lava beside the road', flag: 0x000A, mat: 'lava', verges: true },
+  tunnel: { label: 'Tunnel', tunnel: true },
+};
+
+// Which zone each segment (frame i to i + 1) is in: the road's surface, its verges' and whether it
+// runs in a tunnel. A later zone wins where two overlap.
+export function segmentZones(list, segments, closed = true) {
+  const road = new Array(segments).fill(null), verges = new Array(segments).fill(null), tunnel = new Array(segments).fill(false);
+  const unit = (v) => Math.max(0, Math.min(1, v));
+  for (const zone of Array.isArray(list) ? list : []) {
+    const kind = SURFACE_ZONES[zone?.kind];
+    if (!kind || !Number.isFinite(zone.from) || !Number.isFinite(zone.to)) continue;
+    let a = unit(zone.from), b = unit(zone.to);
+    if (!closed && a > b) [a, b] = [b, a];
+    const first = Math.round(a * segments), span = a <= b ? Math.round(b * segments) - first : Math.round((1 - a + b) * segments);
+    for (let k = 0; k < Math.min(segments, span); k++) {
+      const i = (first + k) % segments;
+      if (kind.tunnel) tunnel[i] = true;
+      else if (kind.verges) verges[i] = kind;
+      else road[i] = kind;
+    }
+  }
+  return { road, verges, tunnel };
+}
+
+export const LAMP_SPACING = { none: 0, some: 4500, many: 2600 };
+
+// Street lamps on the road's edge: a pole the karts bump into and a bright head leaning over the
+// road. 'some': one side then the other; 'many': both sides. None in a tunnel.
+function streetLamps(frames, segments, P, zones) {
+  const every = LAMP_SPACING[P.lamps] || 0, tris = [];
+  let count = 0;
+  if (!every) return { tris, count };
+  const n = frames.length, both = P.lamps === 'many';
+  // A box from y0 to y1 around center, its sides along t and left; each face turned outward.
+  const box = (center, t, left, along, across, y0, y1, flag, mat) => {
+    const corner = (a, b, y) => [center[0] + t[0] * a + left[0] * b, y, center[2] + t[1] * a + left[1] * b];
+    const ring = [[-along, -across], [along, -across], [along, across], [-along, across]];
+    const out = (a, b, c, normal, uv) => {
+      const e1 = b.map((v, k) => v - a[k]), e2 = c.map((v, k) => v - a[k]);
+      const cross = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const flip = cross[0] * normal[0] + cross[1] * normal[1] + cross[2] * normal[2] < 0;
+      tris.push(flip ? { a, b: c, c: b, flag, mat, uv: [uv[0], uv[1], uv[4], uv[5], uv[2], uv[3]] } : { a, b, c, flag, mat, uv });
+    };
+    const h = (y1 - y0) / 600;
+    for (let s = 0; s < 4; s++) {
+      const [a0, b0] = ring[s], [a1, b1] = ring[(s + 1) % 4];
+      const mid = [(a0 + a1) / 2, (b0 + b1) / 2], normal = [t[0] * mid[0] + left[0] * mid[1], 0, t[1] * mid[0] + left[1] * mid[1]];
+      const p = corner(a0, b0, y0), q = corner(a1, b1, y0), pu = corner(a0, b0, y1), qu = corner(a1, b1, y1);
+      out(p, q, qu, normal, [0, h, 1, h, 1, 0]); out(p, qu, pu, normal, [0, h, 1, 0, 0, 0]);
+    }
+    for (const [y, normal] of [[y1, [0, 1, 0]], [y0, [0, -1, 0]]]) {
+      const [p, q, r, u] = ring.map(([a, b]) => corner(a, b, y));
+      out(p, q, r, normal, [0, 0, 1, 0, 1, 1]); out(p, r, u, normal, [0, 0, 1, 1, 0, 1]);
+    }
+  };
+  let dist = 0, next = every / 2, side = 1;
+  for (let i = 0; i < segments; i++) {
+    const f = frames[i], g = frames[(i + 1) % n];
+    dist += Math.hypot(g.c[0] - f.c[0], g.c[2] - f.c[2]);
+    if (dist < next) continue;
+    next += every;
+    if (zones.tunnel[i]) continue;
+    for (const s of both ? [1, -1] : [side]) {
+      const edge = s > 0 ? f.LO : f.RO, inward = [-f.left[0] * s, -f.left[1] * s];
+      const base = [edge[0] + inward[0] * 70, edge[1], edge[2] + inward[1] * 70], top = base[1] + 1500;
+      box(base, f.t, f.left, 45, 45, base[1] - 20, top, 0x000C, 'support');
+      const reach = Math.min(520, (s > 0 ? f.hl + f.ol : f.hr + f.or) * .4);
+      const head = [base[0] + inward[0] * reach / 2, 0, base[2] + inward[1] * reach / 2];
+      box(head, f.t, f.left, 60, reach / 2 + 45, top - 70, top, null, 'support');
+      const lamp = [base[0] + inward[0] * (reach - 40), 0, base[2] + inward[1] * (reach - 40)];
+      box(lamp, f.t, f.left, 90, 60, top - 120, top - 60, null, 'lamp');
+      count++;
+    }
+    side = -side;
+  }
+  return { tris, count };
+}
+
+// Weather: falling snow or embers over the whole track (one object at the origin, as the game's
+// own tracks place them) or leaves blowing down from above the road.
+export const WEATHER = { none: 'None', snow: 'Snow', embers: 'Embers', leaves: 'Falling leaves' };
+function weatherObjects(frames, segments, P) {
+  if (P.weather === 'snow') return [make.GOBJ(0x2ef, [0, 0, 0])];
+  if (P.weather === 'embers') return [make.GOBJ(0x2ee, [0, 0, 0])];
+  if (P.weather !== 'leaves') return [];
+  const out = [];
+  let dist = 0, next = 3000;
+  for (let i = 0; i < segments && out.length < 40; i++) {
+    const f = frames[i], g = frames[(i + 1) % frames.length];
+    dist += Math.hypot(g.c[0] - f.c[0], g.c[2] - f.c[2]);
+    if (dist < next) continue;
+    next += 6000;
+    out.push({ ...make.GOBJ(0x175, [f.c[0], f.c[1] + 2500, f.c[2]]), scale: [4, 4, 4] });
+  }
+  return out;
+}
+
 export const GOAL_VIEW = { zoomStart: 85, zoomEnd: 40, zoomSpeed: 30, viewStart: [-30, -1, 550], viewEnd: [-5, 1, 0] };
 
 export function generateTrack(points, params = {}) {
   const P = { ...DEFAULT_PARAMS, ...params };
+  // street: a road added to an open track (the street creator): no start line, checkpoints, routes or
+  // cameras, no ground or fall boundary of its own, heights as they are in the track. open: with two ends.
+  const open = !!P.open, street = !!P.street;
+  if (street) { P.shortcuts = []; P.scenery = 'none'; }
   const { samples, length, sampleStep, heightOffset } = trackSamples(points, P);
   P.step = sampleStep;
-  const n = samples.length, frames = roadFrames(samples, P);
+  const n = samples.length, frames = roadFrames(samples, P), segments = open ? n - 1 : n;
   const { shortcuts, problems: shortcutProblems, notes: shortcutNotes = [], crossesStart: shortcutCrossesStart } = buildShortcuts(frames, { ...P, heightOffset });
   const junctions = roadJunctions(frames, shortcuts, (P.wallHeight || 0) + 800), openReach = Math.max(400, P.wallHeight || 0);
   const yaw = (dx, dz) => Math.round((Math.atan2(dx, dz) * 180) / Math.PI * 100) / 100;
@@ -680,7 +824,7 @@ export function generateTrack(points, params = {}) {
   const boostSegments = new Map();
   const panelSegments = Math.max(1, Math.min(Math.floor(n / 4), Math.round((P.boostLength || 1200) / P.step)));
   for (const center of boost) {
-    const begin = Math.max(1, Math.min(n - panelSegments, center - Math.floor(panelSegments / 2)));
+    const begin = Math.max(1, Math.min(segments - panelSegments, center - Math.floor(panelSegments / 2)));
     for (let offset = 0; offset < panelSegments; offset++) if (!boostSegments.has(begin + offset)) boostSegments.set(begin + offset, [offset / panelSegments, (offset + 1) / panelSegments]);
   }
 
@@ -695,7 +839,7 @@ export function generateTrack(points, params = {}) {
   };
   const face = (a, b, c, mat, uv) => model.push({ mat, v: [...a, ...b, ...c], uv });
   const depth = Math.max(300, Math.min(600, P.roadWidth * .16));
-  const groundY = [...frames, ...shortcuts.flatMap((s) => s.frames)].reduce((lowest, f) => Math.min(lowest, f.LO[1], f.RO[1]), Infinity) - depth - 40;
+  const groundY = [...frames, ...shortcuts.flatMap((s) => s.frames)].reduce((lowest, f) => Math.min(lowest, f.LO[1], f.RO[1]), Infinity) - depth - 40, groundBelow = groundY;
   // A triangle without the parts on other roads: what is left of it, in the model, the collision or both.
   const cutFace = (roads, a, b, c, flag, mat, uv) => {
     let pieces = [[a, b, c].map((p, k) => [...p, ...(uv ? uv.slice(k * 2, k * 2 + 2) : [0, 0])])];
@@ -710,9 +854,9 @@ export function generateTrack(points, params = {}) {
   // What opens the main road's verges and walls.
   const mainOpen = [junctions.roads, junctions.down];
   // A wall from a to b, open where the other roads pass. `left`: on the left of its road.
-  const wall = (a, b, roads, v0, v1, left) => {
+  const wall = (a, b, roads, v0, v1, left, height = P.wallHeight) => {
     for (const [from, to] of wallSpans(a, b, roads, openReach)) {
-      const at = (t) => a.map((v, k) => v + (b[k] - v) * t), up = (p) => [p[0], p[1] + P.wallHeight, p[2]];
+      const at = (t) => a.map((v, k) => v + (b[k] - v) * t), up = (p) => [p[0], p[1] + height, p[2]];
       const p = at(from), q = at(to), vp = v0 + (v1 - v0) * from, vq = v0 + (v1 - v0) * to;
       if (left) {
         tri(p, q, up(q), 0x000C, 'wall', [vp, 0, vq, 0, vq, 1]);
@@ -760,6 +904,8 @@ export function generateTrack(points, params = {}) {
   const raised = (p) => [p[0], p[1] + 6, p[2]];
   const support = (center, top) => {
     const width = 240, half = width / 2;
+    // Under a road added to a track, down to the track's own ground (P.groundAt) where there is one.
+    const groundY = Math.min(top - 100, P.groundAt?.(center[0], center[2], top) ?? groundBelow);
     const corners = [[-half, -half], [half, -half], [half, half], [-half, half]];
     for (let s = 0; s < 4; s++) {
       const a = corners[s], b = corners[(s + 1) % 4];
@@ -769,18 +915,21 @@ export function generateTrack(points, params = {}) {
       face(lowA, highA, highB, 'support', [0, h, 0, 0, 1, 0]);
     }
   };
-  const trickable = P.trickable ? trickSegments(frames, P.step) : new Set();
+  const trickable = P.trickable ? trickSegments(frames, P.step, !open) : new Set();
+  const zones = segmentZones(P.zones, segments, !open);
+  const tunnelHeight = Math.max(1600, (P.wallHeight || 0) + 900);
   let dist = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < segments; i++) {
     const f = frames[i], g = frames[(i + 1) % n];
     const v0 = dist / P.roadWidth;
     const previousDist = dist;
     dist += Math.hypot(g.c[0] - f.c[0], g.c[1] - f.c[1], g.c[2] - f.c[2]);
     const v1 = dist / P.roadWidth;
-    const isBoost = boostSegments.has(i);
-    const roadFlag = (isBoost ? 0x0006 : 0x0000) | (trickable.has(i) ? 0x2000 : 0);
-    const roadMat = isBoost ? 'boost' : i === 0 ? 'startline' : 'road';
-    const roadV0 = isBoost ? boostSegments.get(i)[0] : roadMat === 'road' ? v0 : 0, roadV1 = isBoost ? boostSegments.get(i)[1] : roadMat === 'road' ? v1 : .125;
+    const isBoost = boostSegments.has(i), zone = i === 0 && !street ? null : zones.road[i], verge = zones.verges[i], tunnel = zones.tunnel[i];
+    const roadFlag = (isBoost ? 0x0006 : zone ? zone.flag : 0x0000) | (trickable.has(i) && !zone?.noTrick ? 0x2000 : 0);
+    const roadMat = isBoost ? 'boost' : i === 0 && !street ? 'startline' : zone ? zone.mat : 'road';
+    const striped = roadMat !== 'boost' && roadMat !== 'startline';
+    const roadV0 = isBoost ? boostSegments.get(i)[0] : striped ? v0 : 0, roadV1 = isBoost ? boostSegments.get(i)[1] : striped ? v1 : roadMat === 'boost' ? 1 : .125;
     // A start line on a bend can be a trapezoid. Mapping each triangle to a rectangle
     // bends the checker stripes into a chevron along the diagonal; project both from
     // the same road plane instead, keeping the checks square and continuous.
@@ -790,7 +939,7 @@ export function generateTrack(points, params = {}) {
     ]);
     // Open over a cutting; under a ramp going up, the road goes on but is not drawn just below it.
     const roadOpen = [junctions.down, junctions.up];
-    if (roadMat === 'road') {
+    if (striped) {
       // On a bend the road's piece is a trapezoid (its outer edge longer). Two triangles mapped
       // straight onto the texture bend its lines at their diagonal, so the edge line of the road
       // zigzags: the model is cut into strips across the road, each nearly a parallelogram. The
@@ -802,8 +951,8 @@ export function generateTrack(points, params = {}) {
       for (let c = 0; c < strips; c++) {
         const u0 = c / strips, u1 = (c + 1) / strips;
         const fa = across(f, u0), fb = across(f, u1), ga = across(g, u0), gb = across(g, u1);
-        cutFace(roadOpen, fa, fb, gb, null, 'road', [u0, roadV0, u1, roadV0, u1, roadV1]);
-        cutFace(roadOpen, fa, gb, ga, null, 'road', [u0, roadV0, u1, roadV1, u0, roadV1]);
+        cutFace(roadOpen, fa, fb, gb, null, roadMat, [u0, roadV0, u1, roadV0, u1, roadV1]);
+        cutFace(roadOpen, fa, gb, ga, null, roadMat, [u0, roadV0, u1, roadV1, u0, roadV1]);
       }
     } else {
       cutFace([junctions.down], f.L, f.R, g.R, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, f.R, g.R) : [0, roadV0, 1, roadV0, 1, roadV1]);
@@ -813,14 +962,23 @@ export function generateTrack(points, params = {}) {
       // Planar mapping keeps grass/sand at a constant scale when a shoulder
       // narrows, rather than stretching a full tile across a tiny inner edge.
       const offUV = (...points) => points.flatMap((p) => [p[0] / 1800, p[2] / 1800]);
-      cutFace(mainOpen, f.LO, f.L, g.L, 0x0003, 'offroad', offUV(f.LO, f.L, g.L));
-      cutFace(mainOpen, f.LO, g.L, g.LO, 0x0003, 'offroad', offUV(f.LO, g.L, g.LO));
-      cutFace(mainOpen, f.R, f.RO, g.RO, 0x0003, 'offroad', offUV(f.R, f.RO, g.RO));
-      cutFace(mainOpen, f.R, g.RO, g.R, 0x0003, 'offroad', offUV(f.R, g.RO, g.R));
+      const offFlag = verge ? verge.flag : 0x0003, offMat = verge ? verge.mat : 'offroad';
+      cutFace(mainOpen, f.LO, f.L, g.L, offFlag, offMat, offUV(f.LO, f.L, g.L));
+      cutFace(mainOpen, f.LO, g.L, g.LO, offFlag, offMat, offUV(f.LO, g.L, g.LO));
+      cutFace(mainOpen, f.R, f.RO, g.RO, offFlag, offMat, offUV(f.R, f.RO, g.RO));
+      cutFace(mainOpen, f.R, g.RO, g.R, offFlag, offMat, offUV(f.R, g.RO, g.R));
     }
-    if (P.walls && P.wallHeight > 0) {
-      const lb0 = P.offroadWidth > 0 ? f.LO : f.L, lb1 = P.offroadWidth > 0 ? g.LO : g.L;
-      const rb0 = P.offroadWidth > 0 ? f.RO : f.R, rb1 = P.offroadWidth > 0 ? g.RO : g.R;
+    const lb0 = P.offroadWidth > 0 ? f.LO : f.L, lb1 = P.offroadWidth > 0 ? g.LO : g.L;
+    const rb0 = P.offroadWidth > 0 ? f.RO : f.R, rb1 = P.offroadWidth > 0 ? g.RO : g.R;
+    if (tunnel) {
+      // A tunnel: its walls up to the roof, and the roof seen from inside and from above.
+      wall(lb0, lb1, mainOpen, v0, v1, true, tunnelHeight);
+      wall(rb0, rb1, mainOpen, v0, v1, false, tunnelHeight);
+      const top = (p) => [p[0], Math.max(lb0[1], rb0[1], lb1[1], rb1[1]) + tunnelHeight, p[2]];
+      const a = top(lb0), b = top(lb1), c = top(rb1), d = top(rb0), u = (q) => [q[0] / 1800, q[2] / 1800];
+      tri(a, c, b, 0x000C, 'foundation', [...u(a), ...u(c), ...u(b)]); tri(a, d, c, 0x000C, 'foundation', [...u(a), ...u(d), ...u(c)]);
+      face(a, b, c, 'foundation', [...u(a), ...u(b), ...u(c)]); face(a, c, d, 'foundation', [...u(a), ...u(c), ...u(d)]);
+    } else if (P.walls && P.wallHeight > 0) {
       wall(lb0, lb1, mainOpen, v0, v1, true);
       wall(rb0, rb1, mainOpen, v0, v1, false);
     }
@@ -844,10 +1002,31 @@ export function generateTrack(points, params = {}) {
     const aL = raised(f.L), bL = raised(g.L), aR = raised(f.R), bR = raised(g.R);
     const left = P.offroadWidth > 0 ? [cl0, aL, bL, cl1] : [aL, cl0, cl1, bL];
     const right = P.offroadWidth > 0 ? [aR, cr0, cr1, bR] : [cr0, aR, bR, cr1];
-    for (const [a, b, c, d] of [left, right]) {
+    if (P.kerbs !== false) for (const [a, b, c, d] of [left, right]) {
       cutFace(mainOpen, a, b, c, null, 'curb', [0, vl0, 1, vl0, 1, vl1]); cutFace(mainOpen, a, c, d, null, 'curb', [0, vl0, 1, vl1, 0, vl1]);
     }
-    if (Math.floor(dist / 6000) !== Math.floor(previousDist / 6000) && f.c[1] - depth - groundY > 700) {
+    // A line painted along the middle (none on the start line or a boost panel): dashes 1200 long
+    // every 2400, a solid line, or two lines side by side.
+    if (P.centreLine && P.centreLine !== 'none' && striped) {
+      const offsets = P.centreLine === 'double' ? [-70, 70] : [0], half = 35;
+      const paint = (frame, across, along) => [frame.c[0] + frame.left[0] * across + frame.t[0] * along, frame.c[1] + across * (frame.tilt || 0) + 8, frame.c[2] + frame.left[1] * across + frame.t[1] * along];
+      const pieces = [];
+      if (P.centreLine === 'dashed') {
+        const first = Math.floor(previousDist / 2400) * 2400;
+        for (let start = first; start < dist; start += 2400) if (start + 1200 > previousDist) pieces.push([Math.max(previousDist, start), Math.min(dist, start + 1200)]);
+      } else pieces.push([previousDist, dist]);
+      const span = Math.max(1e-6, dist - previousDist);
+      for (const [from, to] of pieces) {
+        if (to - from < 1) continue;
+        const a = (from - previousDist) / span, b = (to - previousDist) / span;
+        for (const offset of offsets) {
+          const at = (t, across) => paint(f, across, 0).map((v, k) => v + (paint(g, across, 0)[k] - v) * t);
+          const p = at(a, offset + half), q = at(a, offset - half), r = at(b, offset - half), s = at(b, offset + half);
+          face(p, q, r, 'marking', [0, from / 600, 1, from / 600, 1, to / 600]); face(p, r, s, 'marking', [0, from / 600, 1, to / 600, 0, to / 600]);
+        }
+      }
+    }
+    if (Math.floor(dist / 6000) !== Math.floor(previousDist / 6000) && f.c[1] - depth - Math.min(groundY, P.groundAt?.(f.c[0], f.c[2], f.c[1] - depth) ?? groundY) > 700) {
       const skip = Math.ceil((P.roadWidth + P.offroadWidth * 2) * 2 / P.step);
       for (const side of [1, -1]) {
         const edge = side > 0 ? f.LO : f.RO;
@@ -926,6 +1105,18 @@ export function generateTrack(points, params = {}) {
     }
   }
 
+  // The two ends of an open road: its deck cut across, seen from both sides.
+  if (open) for (const f of [frames[0], frames[n - 1]]) {
+    const quad = [f.LO, f.RO, lower(f.RO), lower(f.LO)], width = Math.hypot(f.RO[0] - f.LO[0], f.RO[2] - f.LO[2]) / 900, h = depth / 600;
+    const uv = [[0, 0], [width, 0], [width, h], [0, h]];
+    for (const order of [[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]]) face(...order.map((k) => quad[k]), 'foundation', order.flatMap((k) => uv[k]));
+  }
+
+  const lamps = streetLamps(frames, segments, P, zones);
+  for (const lamp of lamps.tris) if (lamp.flag === null) face(lamp.a, lamp.b, lamp.c, lamp.mat, lamp.uv); else tri(lamp.a, lamp.b, lamp.c, lamp.flag, lamp.mat, lamp.uv);
+
+  // A track of its own stands on ground, above a fall boundary; a road added to one has the track's.
+  if (!street) {
   // A textured reference level makes ramps and overpasses visible from any
   // camera angle. Landing off the deck still causes a fall/respawn.
   let gx0 = Infinity, gx1 = -Infinity, gz0 = Infinity, gz1 = -Infinity;
@@ -944,11 +1135,13 @@ export function generateTrack(points, params = {}) {
   const fy = minY - P.fallDepth;
   tri([x0, fy, z0], [x0, fy, z1], [x1, fy, z1], 0x0010, null);
   tri([x0, fy, z0], [x1, fy, z1], [x1, fy, z0], 0x0010, null);
+  }
 
   // ---- KMP --------------------------------------------------------------------
   const kmp = emptyKMP();
   kmp.STGI[0].laps = P.laps;
-  const sampleAt = (i) => frames[((i % n) + n) % n];
+  // A road added to a track keeps the track's start, checkpoints, routes and cameras.
+  if (!street) {
 
   // Start: a little behind the finish line, facing forward.
   const s0 = frames[0];
@@ -1086,6 +1279,7 @@ export function generateTrack(points, params = {}) {
     kmp.ENPT.push(eg);
     kmp.ITPT.push(ig);
   }
+  }
 
   // Store positions along/across the road, so boxes follow height and width edits.
   const itemPositions = Array.isArray(P.itemBoxPositions) ? P.itemBoxPositions :
@@ -1094,7 +1288,7 @@ export function generateTrack(points, params = {}) {
   for (const box of itemPositions) {
     if (!Number.isFinite(box?.t) || !Number.isFinite(box?.offset)) continue;
     const t = ((box.t % 1) + 1) % 1, offset = Math.max(-.9, Math.min(.9, box.offset));
-    const at = t * n, i = Math.floor(at), blend = at - i, f = frames[i], g = frames[(i + 1) % n];
+    const at = t * segments, i = Math.min(segments - 1, Math.floor(at)), blend = Math.min(1, at - i), f = frames[i], g = frames[(i + 1) % n];
     const d = (offset < 0 ? f.hr : f.hl) * offset, e = (offset < 0 ? g.hr : g.hl) * offset;
     // On the road, like Luigi Circuit's, Bowser's Castle's and most of the game's: the game itself
     // floats the box above its position (an extra 60, as on a few tracks, left them too high).
@@ -1107,7 +1301,9 @@ export function generateTrack(points, params = {}) {
   // Scenery beside the road, standing on the ground the model lays out.
   const scenery = placeScenery(frames, P, groundY);
   for (const { kind, pos, yaw: turn } of scenery) kmp.GOBJ.push({ ...make.GOBJ(kind.id, pos), rot: [0, turn, 0] });
+  for (const effect of weatherObjects(frames, segments, P)) kmp.GOBJ.push(effect);
 
+  if (!street) {
   // Cameras: an opening shot of the start and a goal camera.
   const start = frames[0];
   const opPos = [start.c[0] - start.t[0] * 6000 + start.left[0] * 3000, start.c[1] + 2500, start.c[2] - start.t[1] * 6000 + start.left[1] * 3000];
@@ -1128,12 +1324,14 @@ export function generateTrack(points, params = {}) {
   kmp.CAME.push(op, goal);
   kmp.extras.CAME = 0;
   addReplayCameras(kmp);
+  }
 
   return {
     verts: Float32Array.from(verts),
     flags: Uint16Array.from(flags),
     kmp,
-    model: { tris: model, materials: trackMaterials(P) },
+    model: { tris: model, materials: usedMaterials(trackMaterials(P), model, street) },
+    lamps: lamps.count,
     boosts: [...boost].map((i) => ({ t: i / n, pos: [...frames[i].c], yaw: yaw(...frames[i].t) })),
     itemBoxes,
     length,
@@ -1145,3 +1343,9 @@ export function generateTrack(points, params = {}) {
 }
 
 export const MODEL_MATERIALS = trackMaterials();
+
+// The materials the model uses: those only some tracks have (ice, lamps...) are left out of the others.
+function usedMaterials(materials, tris, all = false) {
+  const used = new Set(tris.map((t) => t.mat));
+  return Object.fromEntries(Object.entries(materials).filter(([role]) => used.has(role) || (!all && !MATERIAL_ROLES[role]?.optional)));
+}

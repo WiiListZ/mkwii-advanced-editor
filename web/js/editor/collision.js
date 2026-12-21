@@ -44,6 +44,19 @@ export function modelCollisionTriangles(root, { vertexIndices = null, transform 
   return tris;
 }
 
+// The triangles of a selected piece of the track model, where its bones put it at the first frame of
+// its animation (an animated model is elsewhere at any other moment).
+export function pieceTriangles(piece) {
+  const { mesh, vertexIndices } = piece, posed = mesh?.userData.modelPart?.posed;
+  if (!posed || !mesh.visible || (mesh.material && !Array.isArray(mesh.material) && !mesh.material.visible)) return [];
+  const tris = [];
+  for (let i = 0; i + 2 < vertexIndices.length; i += 3) {
+    const tri = [0, 1, 2].map((k) => Array.from(posed.subarray(vertexIndices[i + k] * 3, vertexIndices[i + k] * 3 + 3)));
+    if (tri.flat().every(Number.isFinite) && len(triNormal(tri)) >= 1e-4) tris.push(tri);
+  }
+  return tris;
+}
+
 // Moves triangles by a Matrix4, keeping their normals pointing the same way when it mirrors.
 export function transformCollisionTriangles(tris, transform) {
   if (!transform) return tris;

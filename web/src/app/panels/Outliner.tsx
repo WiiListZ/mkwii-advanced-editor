@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Box, ChevronRight, Cloud, CloudFog, Eye, EyeOff, FolderPlus, Ghost, Lightbulb, Map as MapIcon, Mountain, Plus, Search, Sparkles } from "lucide-react";
+import { Box, ChevronRight, Cloud, CloudFog, Eye, EyeOff, FolderPlus, Ghost, Lightbulb, Map as MapIcon, Mountain, Plus, Route, Search, Sparkles } from "lucide-react";
 import { LOOKS } from "../../../js/editor/track-looks.js";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -195,6 +195,15 @@ export function Outliner() {
                 <span className="flex-1 cursor-pointer truncate text-[12.5px] font-semibold" onClick={() => ed.cmd("sculpt")}>Sculpt (beta)</span>
                 <Hint title="Sculpt the track model" text="Raise, lower, flatten or smooth the ground of the track model with a brush. When you apply it, the editor asks whether to move the collision too.">
                   <Button variant="ghost" size="sm" className="h-6 px-1.5 text-[10px]" aria-label="Sculpt the track model" onClick={() => ed.cmd("sculpt")}>Edit…</Button>
+                </Hint>
+              </div>
+            )}
+            {ed.doc.szs && match("road street creator add") && (
+              <div className="flex h-8 items-center gap-1.5 border-b border-border/60 px-2 pl-[30px]">
+                <Route className="size-3.5 text-muted-foreground" />
+                <span className="flex-1 cursor-pointer truncate text-[12.5px] font-semibold" onClick={() => ed.cmd("addStreet")}>Street creator</span>
+                <Hint title="Add a road" text="Draw a road over the track as in Create new track: its model, collision, surface zones, lamps and weather are added to this track. No start line or checkpoints of its own.">
+                  <Button variant="ghost" size="sm" className="h-6 px-1.5 text-[10px]" aria-label="Add a road to the track" onClick={() => ed.cmd("addStreet")}>Add…</Button>
                 </Hint>
               </div>
             )}

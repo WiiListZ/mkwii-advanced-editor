@@ -11,6 +11,36 @@ export type BRRESChange = { folder: string; name: string; data: Uint8Array | nul
 
 const SAFE = /^[^\0\\/:*?"<>|]+$/;
 
+// wszst lays the files out in the order it found them in, and puts those it does not know last. A folder whose
+// files are all new keeps its own place, though, and its entries then point at the data of the next folder:
+// new files are listed after the others of their folder.
+function orderNewFiles(setup: string, changes: BRRESChange[]) {
+  const lines = setup.split(/\r?\n/), start = lines.findIndex((line) => line.trim() === "[order]");
+  if (start < 0) return setup;
+  const path = (line: string) => line.slice(line.indexOf("=") + 1).trim();
+  for (const { folder, name, data } of changes) {
+    if (!data || lines.slice(start).some((line) => path(line) === `./${folder}/${name}`)) continue;
+    const last = lines.findLastIndex((line, i) => i > start && path(line).startsWith(`./${folder}/`));
+    if (last >= 0) lines.splice(last + 1, 0, `${lines[last].slice(0, lines[last].indexOf("="))}= ./${folder}/${name}`);
+  }
+  return lines.join("\n");
+}
+
+// Every entry of a BRRES must lead to a resource of the kind its folder holds.
+function checkResources(brres: Uint8Array, changes: BRRESChange[]) {
+  const v = new DataView(brres.buffer, brres.byteOffset, brres.byteLength), root = v.getUint16(12) + 8;
+  const text = (at: number) => { let end = at; while (brres[end]) end++; return new TextDecoder().decode(brres.subarray(at, end)); };
+  const entries = (group: number) => Array.from({ length: v.getUint32(group + 4) }, (_, i) => {
+    const entry = group + 24 + i * 16;
+    return { name: text(group + v.getUint32(entry + 8)), at: group + v.getUint32(entry + 12) };
+  });
+  const magic = (data: Uint8Array, at: number) => String.fromCharCode(...data.subarray(at, at + 4)), folders = entries(root);
+  for (const { folder, name, data } of changes) {
+    const at = folders.find((f) => f.name === folder)?.at, found = at === undefined ? undefined : entries(at).find((e) => e.name === name);
+    if (data ? !found || magic(brres, found.at) !== magic(data, 0) : found) throw new Error(`Could not rebuild the BRRES: ${folder}/${name} was not written correctly`);
+  }
+}
+
 export async function changeBRRESResources(brres: Uint8Array, changes: BRRESChange[]) {
   if (!changes.length) return brres;
   const exe = wszstPath();
@@ -38,8 +68,12 @@ export async function changeBRRESResources(brres: Uint8Array, changes: BRRESChan
         if (!(await readdir(folder).catch(() => [])).length) await rm(folder, { recursive: true, force: true });
       }
     }
+    const setup = join(extracted, "wszst-setup.txt");
+    await writeFile(setup, orderNewFiles(await readFile(setup, "utf8"), changes));
     await run("CREATE", "--brres", extracted, "--dest", output);
-    return new Uint8Array(await readFile(output));
+    const result = new Uint8Array(await readFile(output));
+    checkResources(result, changes);
+    return result;
   } finally {
     if (resolve(dir).startsWith(resolve(tmpdir()) + sep)) await rm(dir, { recursive: true, force: true });
   }

@@ -3,7 +3,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { abmattPath } from "./model-operations.ts";
+import { abmattPath, importOBJModel } from "./model-operations.ts";
 import { resolveGeneratedMaterials, type GeneratedMaterial } from "./generated-materials.ts";
 import { type GameTextureOptions } from "./generated-game-textures.ts";
 import { transplantBRRESTextures } from "./brres-palettes.ts";
@@ -41,6 +41,51 @@ export async function buildMinimapModel(map: Model) {
     return bytes;
   } finally {
     if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe minimap temporary path");
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+// A road made by the street creator, added to a track's course_model.brres where it was drawn: the
+// course model with it, and what the import had to leave out (missing textures...).
+export async function addGeneratedStreet(course: Uint8Array, model: Model, options: GameTextureOptions = {}) {
+  if (!course?.length) throw new Error("The track has no course_model.brres to add the road to");
+  if (!model?.tris?.length || model.tris.length > 65534) throw new Error("Invalid road geometry");
+  for (const tri of model.tris) {
+    if (!/^[A-Za-z0-9_]{1,32}$/.test(tri.mat) || !model.materials?.[tri.mat] || tri.v?.length !== 9 || !tri.v.every(Number.isFinite)) throw new Error("Invalid road triangle");
+  }
+  const exe = abmattPath();
+  if (!exe) throw new Error("The included model converter is unavailable.");
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const tri of model.tris) for (let k = 0; k < 9; k++) { const a = k % 3; lo[a] = Math.min(lo[a], tri.v[k]); hi[a] = Math.max(hi[a], tri.v[k]); }
+  // The import centres the model on this point: the middle of its own box keeps it where it was drawn.
+  const center = lo.map((v, i) => (v + hi[i]) / 2);
+  const dir = await mkdtemp(join(tmpdir(), "mkwii-street-"));
+  try {
+    const { textures } = await resolveGeneratedMaterials(model.materials, options);
+    const geometry = { ...model, tris: model.tris.map((tri) => {
+      const scale = textures.get(tri.mat)?.uvScale || [1, 1];
+      return tri.uv ? { ...tri, uv: tri.uv.map((value, i) => value * scale[i % 2]) } : tri;
+    }) };
+    const { obj, mtl } = modelToOBJ(geometry, "Road.mtl", { maxTrianglesPerMaterial: 256, normals: true });
+    await writeFile(join(dir, "Road.obj"), obj);
+    await writeFile(join(dir, "Road.mtl"), mtl.replace(/# map_Kd ([A-Za-z0-9_]+\.png)/g, "map_Kd $1"));
+    for (const mat of new Set(model.tris.map((t) => t.mat))) {
+      const texture = textures.get(mat);
+      if (!texture) throw new Error(`Missing generated material ${mat}`);
+      await writeFile(join(dir, `${mat}.png`), texture.png);
+    }
+    const warnings: string[] = [];
+    const before = new Set<string>(parseBRRES(course).models.flatMap((m: any) => m.materials.map((x: any) => x.name)));
+    let bytes = await importOBJModel(course, join(dir, "Road.obj"), center, warnings);
+    // Boost panels move as in the game's tracks.
+    for (const [role, texture] of textures) if (texture.original?.native) {
+      const names = parseBRRES(bytes).models.flatMap((m: any) => m.materials).map((m: any) => m.name as string)
+        .filter((n) => !before.has(n) && new RegExp(`_${role}(_part\\d+)?$`).test(n));
+      if (names.length) bytes = await applyGeneratedBoost(bytes, texture.original, names, exe, join(dir, `animated-${role}`));
+    }
+    return { data: bytes, warnings };
+  } finally {
+    if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe road temporary path");
     await rm(dir, { recursive: true, force: true });
   }
 }

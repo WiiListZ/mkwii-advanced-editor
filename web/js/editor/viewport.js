@@ -29,9 +29,11 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { KCL_TYPES, OBJECT_DISPLAY, categorizeObject, objectDisplayY } from '../data/defs.js';
 import { polygonPieces } from '../formats/brres.js';
+import { moveMatrix, planModelMove, previewModelMove } from './model-move.js';
 import { ModelLibrary, modelKeyForObject } from './models.js';
 import { KCL_HIGHLIGHT_NONE, kclHighlightTest } from './kcl-highlight.js';
 import { EffectPreview } from './effect-preview.js';
+import { BloomPass, bloomSettings } from './bloom.js';
 import { cloneModel, bindCHR, applyCHRFrame, applySRTFrame, applyBillboards, collectBillboards } from './brresmodel.js';
 
 // The editor's own field of view, in degrees (vertical).
@@ -114,6 +116,10 @@ export class Viewport extends EventTarget {
     this.canvas = this.renderer.domElement;
     this.canvas.addEventListener('webglcontextrestored', () => { this.needsRender = true; this.scheduleRebuild(); });
     this.canvas.tabIndex = 0;
+
+    // The glow of the open track (posteffect.bblm), as the game draws it: setBloom.
+    this.bloom = new BloomPass(this.renderer);
+    this.showBloom = true;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(EDITOR_FOV, 1, 5, 4e6);
@@ -241,6 +247,7 @@ export class Viewport extends EventTarget {
     if (this.billboards.length) applyBillboards(this.billboards, this.camera);
     if (this.courseBillboards.length) applyBillboards(this.courseBillboards, this.camera);
     if (this.kclOverlay) this.renderOverlaid();
+    else if (this.glowing) this.renderGlowing();
     else this.renderer.render(this.scene, this.camera);
     if (this.cameraInset) this.renderShot(this.cameraInset, this.insetRect());
   }
@@ -262,6 +269,25 @@ export class Viewport extends EventTarget {
       this.renderer.autoClear = true;
       back.forEach((o, i) => { o.visible = backShown[i]; });
     }
+  }
+
+  // values: a parsed posteffect.bblm, or null for a track without one.
+  setBloom(values) { this.bloom.settings = bloomSettings(values); this.needsRender = true; }
+  get glowing() { return this.showBloom && !!this.bloom.settings && this.hasCourseModel && this.courseGroup.visible; }
+
+  // What the game draws first (track, sky, objects, effects), with the track's glow over it; then the editor's
+  // markers, lines and gizmo, which keep their own colours and do not glow.
+  renderGlowing() {
+    const game = new Set([this.skyGroup, this.courseGroup, this.modelGroup, this.effects.group]);
+    const own = this.scene.children.filter((o) => o !== this.kmpGroup && !game.has(o) && !o.isLight);
+    const drawn = this.kmpGroup.children.filter((o) => o.userData.inGame), markers = this.kmpGroup.children.filter((o) => !o.userData.inGame);
+    const hide = (list) => { const shown = list.filter((o) => o.visible); for (const o of shown) o.visible = false; return () => { for (const o of shown) o.visible = true; }; };
+    let restore = hide([...own, ...markers]);
+    try { this.renderer.render(this.scene, this.camera); } finally { restore(); }
+    this.bloom.apply();
+    restore = hide([...game, ...drawn]);
+    this.renderer.autoClear = false;
+    try { this.renderer.render(this.scene, this.camera); } finally { this.renderer.autoClear = true; restore(); }
   }
 
   resize() {
@@ -338,9 +364,10 @@ export class Viewport extends EventTarget {
       r.setViewport(rect.x, rect.y, rect.w, rect.h);
       r.clear();
       r.render(this.scene, cam);
+      if (this.glowing) this.bloom.apply(rect);
       r.setScissorTest(false);
       r.setViewport(0, 0, this.container.clientWidth, this.container.clientHeight);
-    } else this.renderer.render(this.scene, cam);
+    } else { this.renderer.render(this.scene, cam); if (this.glowing) this.bloom.apply(); }
     for (const o of hidden) o.visible = true;
     if (rect) {
       // The main view's billboards face the editor camera again.
@@ -430,6 +457,9 @@ export class Viewport extends EventTarget {
     }
     this.queuedCourseModel = null;
     this.courseCHRBindings = group?.userData.chrBindings || [];
+    // Shown as the animations leave it even while they are stopped: their first frame is what the
+    // sizes and the selection are measured on.
+    for (const b of this.courseCHRBindings) applyCHRFrame(b, b.loop ? this.animTime * 60 % b.frames : Math.min(this.animTime * 60, b.frames));
     const previous = this.geometrySelection?.type === 'model' ? this.modelSelections(this.geometrySelection) : [];
     const oldGroups = [...this.courseGroup.children];
     this.courseGroup.clear();
@@ -918,6 +948,7 @@ export class Viewport extends EventTarget {
         const o = cloneModel(real.template);
         if (selFlag) this.highlight(o);
         o.userData.chrBinding = real.chr ? bindCHR(real.chr, o) : null;
+        o.userData.inGame = true;
         return o;
       });
       // Real size, resting on the collision below the point as the game drops the kart onto the
@@ -945,6 +976,7 @@ export class Viewport extends EventTarget {
             if (selFlag) this.highlight(o);
             o.userData.chrBinding = real.chr ? bindCHR(real.chr, o) : null;
             o.userData.billboards = collectBillboards(o);
+            o.userData.inGame = true;
             return o;
           });
           const lift = this.groundLift(real.template, e, !!display?.ground);
@@ -1192,7 +1224,18 @@ export class Viewport extends EventTarget {
   }
 
   // ---- Gizmo ----------------------------------------------------------------
+  // Three.js measures a skinned mesh once, while an animated one goes elsewhere.
+  forgetSkinnedBounds() {
+    if (this.skinnedBoundsAt === this.animTime) return;
+    this.skinnedBoundsAt = this.animTime;
+    this.courseGroup.traverse((o) => {
+      const part = o.isSkinnedMesh && o.userData.modelPart;
+      if (part && part.posed !== part.positions) o.boundingSphere = null;
+    });
+  }
+
   pickGeometry(e) {
+    this.forgetSkinnedBounds();
     this.raycaster.setFromCamera(this.ndc(e), this.camera);
     if (this.tool?.target === 'collision') {
       const hit = this.kclMesh && this.raycaster.intersectObject(this.kclMesh, false)[0];
@@ -1289,9 +1332,14 @@ export class Viewport extends EventTarget {
     const box = new THREE.Box3();
     const point = new THREE.Vector3();
     if (selection.type === 'model') {
+      // Where the bones put it, not where the file stores it; `moved` is a move shown but not written yet.
+      const moved = selection.moved && new THREE.Matrix4().set(...moveMatrix(selection.moved), 0, 0, 0, 1);
       for (const part of this.modelSelections(selection)) {
-        const attr = part.mesh?.geometry?.attributes.position;
-        if (attr) for (const index of part.vertexIndices) box.expandByPoint(point.fromBufferAttribute(attr, index));
+        const posed = part.mesh?.userData.modelPart?.posed;
+        if (posed) for (const index of part.vertexIndices) {
+          point.fromArray(posed, index * 3);
+          box.expandByPoint(moved ? point.applyMatrix4(moved) : point);
+        }
       }
     } else {
       const verts = this.geometryDrag?.selection === selection && this.geometryDrag.previewVertices;
@@ -1304,11 +1352,21 @@ export class Viewport extends EventTarget {
     return box;
   }
 
+  // The selection's materials are made once and kept: disposing one frees its shader program, which
+  // the next frame (a drag redraws the selection every frame) would then have to compile again.
+  selectionMaterial(kind) {
+    this.selectionMaterials ||= {};
+    return this.selectionMaterials[kind] ||= kind === 'tint' ? new THREE.MeshBasicMaterial({
+      color: 0xffe08a, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    }) : new THREE.LineBasicMaterial({ color: 0xffff00, depthTest: false });
+  }
+
   showGeometrySelection() {
     for (const child of this.geometryOverlay.children) {
       // The model tint shares the part's position buffer: disposing its geometry would free that buffer too.
       if (!child.userData.sharesGeometry) child.geometry?.dispose?.();
-      child.material?.dispose?.();
+      if (!Object.values(this.selectionMaterials || {}).includes(child.material)) child.material?.dispose?.();
     }
     this.geometryOverlay.clear();
     const s = this.geometrySelection;
@@ -1324,7 +1382,7 @@ export class Viewport extends EventTarget {
       });
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(lines, 3));
-      this.geometryOverlay.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xffff00, depthTest: false })));
+      this.geometryOverlay.add(new THREE.LineSegments(geo, this.selectionMaterial('line')));
     } else if (s.mesh?.parent) {
       const box = this.geometryBox(s);
       if (box.isEmpty()) return;
@@ -1335,10 +1393,14 @@ export class Viewport extends EventTarget {
         const tintGeo = new THREE.BufferGeometry();
         tintGeo.setAttribute('position', part.mesh.geometry.attributes.position);
         tintGeo.setIndex(part.vertexIndices);
-        const tint = new THREE.Mesh(tintGeo, new THREE.MeshBasicMaterial({
-          color: 0xffe08a, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false,
-          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-        }));
+        const tintMaterial = this.selectionMaterial('tint');
+        let tint;
+        if (part.mesh.isSkinnedMesh) {
+          // Bent by the same bones, so it stays on an animated model.
+          for (const name of ['skinIndex', 'skinWeight']) tintGeo.setAttribute(name, part.mesh.geometry.attributes[name]);
+          tint = new THREE.SkinnedMesh(tintGeo, tintMaterial);
+          tint.bind(part.mesh.skeleton, part.mesh.bindMatrix);
+        } else tint = new THREE.Mesh(tintGeo, tintMaterial);
         tint.userData.sharesGeometry = true;
         tint.renderOrder = 3;
         tint.matrixAutoUpdate = false;
@@ -1349,7 +1411,8 @@ export class Viewport extends EventTarget {
       }
       if (this.selectionBox) {
         const helper = new THREE.Box3Helper(box, 0xffff00);
-        helper.material.depthTest = false;
+        helper.material.dispose();
+        helper.material = this.selectionMaterial('line');
         this.geometryOverlay.add(helper);
       }
     }
@@ -1439,7 +1502,7 @@ export class Viewport extends EventTarget {
           let target = targets.get(piece.mesh);
           if (!target) {
             target = { mesh: piece.mesh, modelName: piece.modelName, partIndex: piece.partIndex,
-              originalPositions: piece.mesh.geometry.attributes.position.array.slice(), vertexIndices: new Set(), positionIndices: new Set() };
+              vertexIndices: new Set(), positionIndices: new Set() };
             targets.set(piece.mesh, target);
           }
           for (const index of piece.vertexIndices) target.vertexIndices.add(index);
@@ -1450,6 +1513,7 @@ export class Viewport extends EventTarget {
           box: this.geometryBox(selection).clone(),
           quat: this.pivot.quaternion.clone(), scale: this.pivot.scale.clone(),
           targets: targets ? [...targets.values()] : null,
+          preview: targets ? this.modelMovePreview([...targets.values()]) : null,
           items: selection.type === 'model' ? this.doc.selectedInfos({ expandGroups: true }).filter((i) => this.doc.getPos(i)).map((info) => ({ info, start: structuredClone(info.item), pos: this.doc.getPos(info) })) : [],
           positions: selection.type === 'model' ? null
             : Float32Array.from((selection.tris || [selection.tri]).flatMap((tri) => [...this.doc.kcl.verts.subarray(tri * 9, tri * 9 + 9)])),
@@ -1463,13 +1527,7 @@ export class Viewport extends EventTarget {
           : mode === 'rotate' ? 1 - Math.abs(transform.rotation.w) > 1e-12
             : transform.scale.toArray().some((v) => Math.abs(v - 1) > 1e-6);
         this.geometryDrag = null;
-        if (selection.type === 'model' && !changed) {
-          for (const target of drag.targets) {
-            const attr = target.mesh.geometry.attributes.position;
-            attr.array.set(target.originalPositions);
-            attr.needsUpdate = true;
-          }
-        }
+        if (selection.type === 'model' && !changed) { selection.moved = null; drag.preview?.set(null); }
         if (!changed) { this.doc.pending = null; this.showGeometrySelection(); this.updateGizmo(); }
         else if (selection.type === 'collision') {
           const kcl = this.doc.kcl;
@@ -1482,14 +1540,14 @@ export class Viewport extends EventTarget {
           this.showGeometrySelection();
           this.updateGizmo();
         } else {
+          selection.moved = this.moveOf(drag, transform);
           const box = this.geometryBox(selection);
           selection.min = box.min.toArray();
           selection.max = box.max.toArray();
           this.showGeometrySelection();
           this.updateGizmo();
-          this.emit('move-model-parts', { targets: drag.targets, mode, center: drag.pos.toArray(),
-            translation: transform.translation.toArray(), rotation: transform.rotation.toArray(), scale: transform.scale.toArray(),
-          });
+          const restore = () => { selection.moved = null; drag.preview?.set(null); this.showGeometrySelection(); this.updateGizmo(); };
+          this.emit('move-model-parts', { targets: drag.targets, mode, restore, ...this.moveOf(drag, transform) });
         }
         if (this.queuedCourseModel) {
           const queued = this.queuedCourseModel;
@@ -1520,6 +1578,21 @@ export class Viewport extends EventTarget {
       this.doc.endEdit(label);
       this.updateGizmo();
     }
+  }
+
+  // How the parts being dragged are moved, drawn before it is written. Null when they cannot be: the
+  // reason is told when the drag ends.
+  modelMovePreview(targets) {
+    const source = this.courseGroup.children[0]?.userData.source;
+    if (!source) return null;
+    const selected = new Map();
+    for (const { partIndex, positionIndices } of targets) selected.set(partIndex, new Set([...(selected.get(partIndex) || []), ...positionIndices]));
+    try { return previewModelMove(source.brres, source.model, planModelMove(source.brres, source.model, selected), targets); }
+    catch (e) { console.warn('These model parts cannot be moved:', e.message); return null; }
+  }
+
+  moveOf(drag, transform) {
+    return { center: drag.pos.toArray(), translation: transform.translation.toArray(), rotation: transform.rotation.toArray(), scale: transform.scale.toArray() };
   }
 
   geometryTransform() {
@@ -1556,8 +1629,9 @@ export class Viewport extends EventTarget {
     this.courseGroup.traverse((object) => {
       if (!object.isMesh || selectedMeshes.has(object) || seen.has(object.geometry)) return;
       seen.add(object.geometry);
-      if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
-      const other = object.geometry.boundingBox;
+      let other = object.geometry.boundingBox;
+      if (!other && object.userData.modelPart?.posed) other = object.geometry.boundingBox = new THREE.Box3().setFromArray(object.userData.modelPart.posed);
+      if (!other) { object.geometry.computeBoundingBox(); other = object.geometry.boundingBox; }
       if (!other) return;
       const c = other.getCenter(new THREE.Vector3());
       for (const axis of [0, 2]) {
@@ -1592,15 +1666,7 @@ export class Viewport extends EventTarget {
       const { selection } = drag;
       const transform = this.geometryTransform();
       if (selection.type === 'model') {
-        const point = new THREE.Vector3();
-        for (const target of drag.targets) {
-          const attr = target.mesh.geometry.attributes.position;
-          for (const i of target.vertexIndices) {
-            this.transformedGeometryPoint(point.fromArray(target.originalPositions, i * 3), drag, transform);
-            attr.setXYZ(i, point.x, point.y, point.z);
-          }
-          attr.needsUpdate = true;
-        }
+        if (drag.preview) { selection.moved = this.moveOf(drag, transform); drag.preview.set(selection.moved); }
         if (drag.items.length) this.updateEntityDrag({ pos: drag.pos, quat: drag.quat, items: drag.items }, transform);
       } else {
         drag.previewVertices = this.transformedCollisionVertices(drag, transform);
@@ -1751,6 +1817,7 @@ export class Viewport extends EventTarget {
 
   pickModelHit(e) {
     if (!this.modelEditingEnabled || !this.courseGroup.visible) return null;
+    this.forgetSkinnedBounds();
     this.raycaster.setFromCamera(this.ndc(e), this.camera);
     this.raycaster.firstHitOnly = true;
     const hit = this.raycaster.intersectObject(this.courseGroup, true).find((h) => h.object.userData.partIndex !== undefined);

@@ -2,9 +2,9 @@ import * as React from "react";
 import { NumberStepper } from "@/components/ui/number-stepper";
 import {
   ArrowDownToLine, ArrowRight, BrickWall, ChevronRight, ClipboardPaste, Compass, Copy, Crosshair, ImagePlus, Lightbulb, MoveHorizontal, Paintbrush, Plus, Settings2, StretchHorizontal, Trash2, X,
-  Volume2, Sparkles, Shapes, Flag, Rocket, Unlink, Rows3, ListChecks, Target, Mountain,
+  Volume2, Sparkles, Shapes, Flag, Rocket, Unlink, Rows3, ListChecks, Target, Mountain, Route,
 } from "lucide-react";
-import { primitiveName } from "../../../js/editor/primitive-store.js";
+import { isStreet, primitiveName } from "../../../js/editor/primitive-store.js";
 import { lapCode as lapCodeLines } from "../../../js/editor/game-codes.js";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -262,7 +262,10 @@ export function Inspector() {
 
   if (ed.geometrySelection?.type === "model") {
     const parts = ed.geometrySelection.pieces || [ed.geometrySelection];
-    if (parts.length + infos.length > 1) return <div className="flex flex-col gap-3 p-4">
+    // A whole road of the street creator is shown as one thing, with Edit this road….
+    const road = !infos.length && parts.length > 1 ? ed.primitiveOfPart(ed.geometrySelection.partIndex) : null;
+    const wholeRoad = road && isStreet(road) && parts.every((p: any) => ed.primitiveOfPart(p.partIndex)?.id === road.id);
+    if (!wholeRoad && parts.length + infos.length > 1) return <div className="flex flex-col gap-3 p-4">
       <div className="text-sm font-semibold">{parts.length} track model part{parts.length === 1 ? "" : "s"}{infos.length ? ` and ${infos.length} track item${infos.length === 1 ? "" : "s"}` : ""} selected</div>
       <p className="text-xs text-muted-foreground">Move, rotate or scale the selection together. Shift adds parts and Ctrl toggles them. Drag a box in the 3D view to select several items.</p>
       {!infos.length && <ModelSize />}
@@ -672,12 +675,20 @@ function ModelInspector() {
       <div>
         <div className="flex items-baseline gap-2">
           <div className="min-w-0 flex-1 truncate text-sm font-semibold">{primitive ? primitiveName(primitive) : selected.name}</div>
-          <span className="shrink-0 text-[11px] text-muted-foreground">{primitive ? "Editable primitive" : "Track model"}</span>
+          <span className="shrink-0 text-[11px] text-muted-foreground">{primitive ? (isStreet(primitive) ? "Road (street creator)" : "Editable primitive") : "Track model"}</span>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">Use Move, Rotate or Scale in the toolbar, or Scale below. Save the SZS to keep the change.</p>
       </div>
       <ModelSize />
-      {primitive && <Hint title="Edit this primitive" text="Opens the shape's settings again: Apply builds it again where it stands now, with its collision. Ctrl+Z brings back the shape it had.">
+      {primitive && isStreet(primitive) && <div className="flex flex-wrap gap-1.5">
+        <Hint title="Edit this road" text="Opens the road in the street creator again: Apply builds it again where it stands now, with its collision and objects. Ctrl+Z brings back the road it was.">
+          <Button size="sm" onClick={() => void ed.editStreet(primitive.id)} data-edit-street><Route /> Edit this road…</Button>
+        </Hint>
+        <Hint title="Remove this road" text="Takes the road out of the track: its model, its collision and the objects it added. Ctrl+Z brings it back.">
+          <Button size="sm" variant="outline" onClick={() => ed.removeStreet(primitive.id)} data-remove-street><Trash2 /> Remove road</Button>
+        </Hint>
+      </div>}
+      {primitive && !isStreet(primitive) && <Hint title="Edit this primitive" text="Opens the shape's settings again: Apply builds it again where it stands now, with its collision. Ctrl+Z brings back the shape it had.">
         <Button size="sm" className="self-start" onClick={() => dialogs.open("primitive", { edit: primitive })} data-edit-primitive><Shapes /> Edit this primitive…</Button>
       </Hint>}
       <div className="flex flex-wrap gap-1.5">

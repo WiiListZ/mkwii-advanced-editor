@@ -18,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { KCL_TYPES, categorizeObject } from "../../../js/data/defs.js";
 import { KIND_HELP, KCL_HELP, SETTINGS_HELP } from "../../../js/data/help.js";
+import { filterShortcuts } from "../../../js/data/shortcuts.js";
 import { TUTORIALS } from "../../../js/data/tutorials.js";
 import { guessFlag } from "../../../js/formats/obj.js";
 import { listFiles, setFile, findFile, newSzsTree } from "../../../js/formats/u8.js";
@@ -48,6 +49,7 @@ import { documentationStatus, STATUS_LABELS } from "../../../js/data/object-docu
 import { ObjectAppearanceDialog, ObjectTextureEditorDialog } from "../panels/ObjectAppearance";
 import { SkyDialog } from "./SkyDialog";
 import { MinimapDialog } from "./MinimapDialog";
+import { AnimationChoiceDialog } from "./AnimationPreview";
 import { GhostDialog } from "./GhostDialog";
 import { GhostRecordDialog } from "./GhostRecordDialog";
 import { GhostReplayDialog } from "./GhostReplayDialog";
@@ -78,7 +80,7 @@ import { NumberField } from "../number-field";
 import { APP_VERSION, DISCORD_URL, DiscordIcon, UpdateControls } from "../updates";
 
 // Windows that can hold unsaved work: they close only through their own buttons, which ask first.
-const GUARDED = ["generator", "vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution", "archive", "textureEditor", "objectTextureEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "skeletonEditor"];
+const GUARDED = ["generator", "street", "vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution", "archive", "textureEditor", "objectTextureEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "skeletonEditor"];
 
 export function DialogHost() {
   const stack = useDialogStack();
@@ -126,13 +128,14 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
     );
   }
   const sizes: Record<string, string> = {
-    generator: "max-w-[1180px]", cups: "flex h-[min(960px,98vh)] max-w-[min(1240px,97vw)] flex-col overflow-hidden", cupsApply: "max-w-[600px]", objectDocsEditor: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", thp: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", help: "max-w-[920px]", preferences: "max-w-[760px]", szs: "max-w-[760px]", modelParts: "max-w-[1180px]", gameObjects: "max-w-[1180px]", settings: "max-w-[620px] p-0 gap-0", trackSettings: "max-w-[520px]", importDrop: "max-w-[480px]", gameText: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", riivolution: "flex h-[min(1000px,94vh)] max-w-[min(1400px,96vw)] flex-col overflow-hidden", audio: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", assetEditor: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", assetTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", workspace: "max-w-[560px]", textureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectAppearance: "max-w-[860px]", archive: "flex h-[min(820px,90vh)] max-w-[min(1000px,94vw)] flex-col overflow-hidden", menuResource: "flex h-[min(800px,92vh)] max-w-[min(1150px,96vw)] flex-col overflow-hidden", effects: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", params: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", skeletonEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", sky: "flex h-[min(900px,92vh)] max-w-[min(1300px,95vw)] flex-col overflow-hidden", minimap: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", ghosts: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", ghostRecord: "flex h-[min(720px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", ghostReplay: "max-w-[560px]", trackGhosts: "flex h-[min(720px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", materials: "flex h-[min(860px,94vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", primitive: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", animatedTexture: "max-w-[640px]", welcome: "max-w-[920px]", effectSource: "flex h-[min(720px,92vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", sculpt: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", mapColour: "max-w-[440px]", fog: "flex h-[min(620px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", postEffects: "flex h-[min(620px,92vh)] max-w-[min(820px,96vw)] flex-col overflow-hidden", versions: "flex h-[min(560px,90vh)] max-w-[640px] flex-col overflow-hidden", trackCompare: "flex h-[min(700px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", animationChoice: "max-w-[480px]", importObj: "max-w-[680px]", objectPicker: "max-w-[820px] p-0 gap-0", saveCheck: "max-w-[640px]", ambientSound: "max-w-[560px]", addEffect: "max-w-[560px]", vertexEditor: "flex h-[min(760px,94vh)] max-w-[min(980px,96vw)] flex-col overflow-hidden", textureFormat: "max-w-[560px]", scene: "flex h-[min(760px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", animationEditor: "flex h-[min(900px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden",
+    generator: "max-w-[1180px]", street: "max-w-[1180px]", cups: "flex h-[min(960px,98vh)] max-w-[min(1240px,97vw)] flex-col overflow-hidden", cupsApply: "max-w-[600px]", objectDocsEditor: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", thp: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", help: "max-w-[920px]", preferences: "max-w-[760px]", szs: "max-w-[760px]", modelParts: "max-w-[1180px]", gameObjects: "max-w-[1180px]", settings: "max-w-[620px] p-0 gap-0", trackSettings: "max-w-[520px]", importDrop: "max-w-[480px]", gameText: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", riivolution: "flex h-[min(1000px,94vh)] max-w-[min(1400px,96vw)] flex-col overflow-hidden", audio: "flex h-[min(900px,92vh)] max-w-[min(1100px,95vw)] flex-col overflow-hidden", assetEditor: "flex h-[min(1100px,95vh)] max-w-[min(1640px,97vw)] flex-col overflow-hidden", assetTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", workspace: "max-w-[560px]", textureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectTextureEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", objectAppearance: "max-w-[860px]", archive: "flex h-[min(820px,90vh)] max-w-[min(1000px,94vw)] flex-col overflow-hidden", menuResource: "flex h-[min(800px,92vh)] max-w-[min(1150px,96vw)] flex-col overflow-hidden", effects: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", params: "flex h-[min(900px,92vh)] max-w-[min(1300px,96vw)] flex-col overflow-hidden", skeletonEditor: "flex h-[min(900px,92vh)] max-w-[min(1200px,94vw)] flex-col overflow-hidden", sky: "flex h-[min(900px,92vh)] max-w-[min(1300px,95vw)] flex-col overflow-hidden", minimap: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", ghosts: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", ghostRecord: "flex h-[min(720px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", ghostReplay: "max-w-[560px]", trackGhosts: "flex h-[min(720px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", materials: "flex h-[min(860px,94vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", primitive: "flex h-[min(860px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden", animatedTexture: "max-w-[640px]", welcome: "max-w-[920px]", effectSource: "flex h-[min(720px,92vh)] max-w-[min(1100px,96vw)] flex-col overflow-hidden", sculpt: "flex h-[min(940px,95vh)] max-w-[min(1500px,97vw)] flex-col overflow-hidden", mapColour: "max-w-[440px]", fog: "flex h-[min(620px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", postEffects: "flex h-[min(620px,92vh)] max-w-[min(820px,96vw)] flex-col overflow-hidden", versions: "flex h-[min(560px,90vh)] max-w-[640px] flex-col overflow-hidden", trackCompare: "flex h-[min(700px,92vh)] max-w-[min(860px,96vw)] flex-col overflow-hidden", animationChoice: "max-w-[920px]", importObj: "max-w-[680px]", objectPicker: "max-w-[820px] p-0 gap-0", saveCheck: "max-w-[640px]", ambientSound: "max-w-[560px]", addEffect: "max-w-[560px]", vertexEditor: "flex h-[min(760px,94vh)] max-w-[min(980px,96vw)] flex-col overflow-hidden", textureFormat: "max-w-[560px]", scene: "flex h-[min(760px,92vh)] max-w-[min(1000px,96vw)] flex-col overflow-hidden", animationEditor: "flex h-[min(900px,94vh)] max-w-[min(1200px,96vw)] flex-col overflow-hidden",
   };
   const body = (() => {
     switch (entry.kind) {
       case "form": return <FormDialog opts={p} close={close} />;
       case "copyCollision": return <CopyCollisionDialog {...p} close={close} />;
       case "generator": return <TrackGeneratorDialog hasSzs={p.hasSzs} close={close} />;
+      case "street": return <TrackGeneratorDialog hasSzs street initial={p.initial} close={close} />;
       case "preferences": return <PreferencesDialog close={close} />;
       case "help": return <HelpDialog tab={p.tab} tutorial={p.tutorial} close={close} />;
       case "about": return <AboutDialog />;
@@ -194,7 +197,7 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
       case "skeletonEditor": return <SkeletonEditorDialog {...p} close={close} />;
       case "importDrop": return <ImportDropDialog names={p.names} extra={p.extra} close={close} />;
       case "modelScale": return <ModelScaleDialog name={p.name} size={p.size} close={close} />;
-      case "animationChoice": return <AnimationChoiceDialog file={p.file} animations={p.animations} purpose={p.purpose} close={close} />;
+      case "animationChoice": return <AnimationChoiceDialog {...p} close={close} />;
       case "trackSettings": return (
         <>
           <DialogHeader>
@@ -212,7 +215,7 @@ function DialogSwitch({ entry }: { entry: DialogEntry }) {
   })();
   return (
     <Dialog open={!entry.closing} onOpenChange={(o) => !o && !GUARDED.includes(entry.kind) && close(null)}>
-      <DialogContent className={sizes[entry.kind]} onOpenAutoFocus={entry.kind === "about" ? (e) => e.preventDefault() : undefined} onEscapeKeyDown={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} onPointerDownOutside={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} hideClose={["generator", "welcome", "effectSource", "animatedTexture", "ambientSound", "addEffect", "vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "objectPicker", "textureEditor", "objectTextureEditor", "archive", "menuResource", "skeletonEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution"].includes(entry.kind)}><DialogErrorBoundary close={() => close(null)}>{body}</DialogErrorBoundary></DialogContent>
+      <DialogContent className={sizes[entry.kind]} onOpenAutoFocus={entry.kind === "about" ? (e) => e.preventDefault() : undefined} onEscapeKeyDown={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} onPointerDownOutside={GUARDED.includes(entry.kind) ? (e) => e.preventDefault() : undefined} hideClose={["generator", "street", "welcome", "effectSource", "animatedTexture", "ambientSound", "addEffect", "vertexEditor", "scene", "animationEditor", "thp", "cups", "objectDocsEditor", "objectPicker", "textureEditor", "objectTextureEditor", "archive", "menuResource", "skeletonEditor", "sky", "minimap", "ghosts", "ghostRecord", "ghostReplay", "trackGhosts", "materials", "primitive", "sculpt", "effects", "params", "gameText", "audio", "assetEditor", "assetTextureEditor", "riivolution"].includes(entry.kind)}><DialogErrorBoundary close={() => close(null)}>{body}</DialogErrorBoundary></DialogContent>
     </Dialog>
   );
 }
@@ -274,36 +277,6 @@ function ModelScaleDialog({ name, size, close }: { name: string; size: number[];
       <DialogFooter>
         <Button variant="outline" onClick={() => close({ factor: 1, dontAsk })}>Keep this size</Button>
         <Button disabled={Math.abs(factor - 1) < 1e-9} onClick={() => close({ factor, dontAsk })}>Scale ×{+factor.toPrecision(4)}</Button>
-      </DialogFooter>
-    </>
-  );
-}
-
-function AnimationChoiceDialog({ file, animations, purpose, close }: { file: string; animations: { name: string; frames: number; objects: number }[]; purpose?: "convert"; close: (v: any) => void }) {
-  // A standalone BRRES can hold every animation as its own CHR0 ("*"); a track model plays only one.
-  const all = purpose === "convert" && animations.length > 1;
-  const [choice, setChoice] = React.useState(all ? "*" : purpose === "convert" ? "-" : animations[0]?.name ?? "-");
-  const option = (value: string, title: string, detail: string) => (
-    <label key={value} className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 ${choice === value ? "border-primary bg-primary/10" : "hover:bg-accent/60"}`}>
-      <input type="radio" name="animation" className="accent-primary" checked={choice === value} onChange={() => setChoice(value)} />
-      <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{title}</span><span className="block text-xs text-muted-foreground">{detail}</span></span>
-    </label>
-  );
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{purpose === "convert" ? "Convert model and skeleton" : "Choose the animation"}</DialogTitle>
-        <DialogDescription>{purpose === "convert" ? `${file} has ${animations.length} animation${animations.length === 1 ? "" : "s"}. Choose which animations the BRRES should include as CHR0; the model and skeleton are kept either way.` : `${file} has ${animations.length} animations. Mario Kart Wii plays one animation per imported model, looping, as a CHR0 in course_model.brres.`}</DialogDescription>
-      </DialogHeader>
-      <div className="flex max-h-[50vh] flex-col gap-1.5 overflow-y-auto">
-        {all && option("*", `All animations (${animations.length})`, "One CHR0 per animation of the armature")}
-        {purpose === "convert" && option("-", "Model and skeleton only", "Keep the rig without creating a CHR0 animation")}
-        {animations.map((a) => option(a.name, a.name, `${a.frames} frames · ${(a.frames / 60).toFixed(2)} s · ${a.objects} object${a.objects > 1 ? "s" : ""}`))}
-        {purpose !== "convert" && option("-", "No animation", "Import the model in its rest pose")}
-      </div>
-      <DialogFooter>
-        <Button variant="outline" onClick={() => close(null)}>Cancel</Button>
-        <Button onClick={() => close(choice)}>{purpose === "convert" ? "Convert" : "Import"}</Button>
       </DialogFooter>
     </>
   );
@@ -418,17 +391,31 @@ function PreferencesDialog({ close }: { close: (v: any) => void }) {
 }
 
 // ---- Help center ------------------------------------------------------------------------------
-const KEYS: [string, string][] = [
-  ["Right mouse drag", "Look around (orbit)"], ["Middle mouse drag", "Pan"], ["Mouse wheel", "Zoom towards the cursor"],
-  ["Hold right mouse + W A S D / Q E", "Fly (Shift = faster)"], ["Alt + left drag", "Orbit (laptops)"],
-  ["Left click", "Select"], ["Shift / Ctrl + click", "Add to / toggle selection"], ["Left drag on empty space", "Box selection"],
-  ["W / E / R", "Move / Rotate / Scale"], ["G", "Snap selection to the ground"], ["F / double-click", "Focus selection"],
-  ["Home", "Frame the whole track"], ["T", "Top view"], ["Ctrl+D", "Duplicate"], ["Ctrl+X / Del", "Delete"], ["Ctrl+A", "Select all of the same kind"],
-  ["A", "Add a point after the selected one"], ["Esc", "Cancel tool / clear selection"], ["Ctrl+Z / Ctrl+Y", "Undo / Redo"],
-  ["Ctrl+O / Ctrl+S / Ctrl+Shift+S", "Open / Save / Save as"], ["Ctrl+N", "Create a new track"], ["Ctrl+,", "Settings"], ["F1", "Help"],
-  ["K", "Cameras tab: add / update the intro keyframe at the playhead from the view"], ["Space", "Cameras tab: play / stop the intro"],
-  [", / .", "Cameras tab: previous / next keyframe"], ["← / →", "Cameras tab: move the playhead one frame (Shift: one second)"],
-];
+// Help center › Shortcuts: every shortcut, by where it works, with a search.
+function ShortcutsHelp() {
+  const [query, setQuery] = React.useState("");
+  const groups = filterShortcuts(query);
+  return (
+    <div className="flex flex-col gap-3" data-shortcuts-help>
+      <Input type="search" placeholder="Search a key or an action…" aria-label="Search the shortcuts" value={query} onChange={(e) => setQuery(e.target.value)} className="h-8" autoFocus />
+      {!groups.length && <p className="m-0 text-muted-foreground">No shortcut matches “{query}”.</p>}
+      {groups.map((group: any) => (
+        <section key={group.title} className="flex flex-col gap-1" data-shortcut-group={group.title}>
+          <h3 className="m-0 text-[13px] font-semibold">{group.title}</h3>
+          {group.note && <p className="m-0 text-xs text-muted-foreground">{group.note}</p>}
+          <div className="flex flex-col divide-y rounded-lg border">
+            {group.items.map((item: any, k: number) => (
+              <div key={k} className="grid grid-cols-[minmax(0,240px)_1fr] items-center gap-4 px-3 py-1.5">
+                <span className="flex flex-wrap items-center gap-1">{item.keys.split(" / ").map((x: string, n: number) => <React.Fragment key={n}>{n > 0 && <span className="text-[11px] text-muted-foreground">or</span>}<Kbd className="h-6 px-1.5 text-[11px] text-foreground">{x}</Kbd></React.Fragment>)}</span>
+                <span className="text-muted-foreground">{item.action}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
 
 // Help center › Tutorials: list on the left, the chosen tutorial's steps on the right.
 function Tutorials({ initial }: { initial?: string }) {
@@ -460,7 +447,7 @@ function HelpDialog({ tab = "start", tutorial, close }: { tab?: string; tutorial
       <DialogHeader><DialogTitle>Help center</DialogTitle></DialogHeader>
       <Tabs defaultValue={tab} orientation="vertical" className="grid h-[62vh] min-h-0 grid-cols-[200px_1fr] gap-5">
         <TabsList className="h-auto flex-col items-stretch justify-start gap-1 bg-transparent p-0">
-          {[["start", Rocket, "Getting started"], ["tutorials", GraduationCap, "Tutorials"], ["elements", Puzzle, "Track elements"], ["collision", BrickWall, "Collision types"], ["objectDocs", FileJson, "Object documentation"], ["keys", Keyboard, "Mouse & keyboard"]].map(([id, Icon, label]: any) => (
+          {[["start", Rocket, "Getting started"], ["tutorials", GraduationCap, "Tutorials"], ["elements", Puzzle, "Track elements"], ["collision", BrickWall, "Collision types"], ["objectDocs", FileJson, "Object documentation"], ["keys", Keyboard, "Shortcuts"]].map(([id, Icon, label]: any) => (
             <TabsTrigger key={id} value={id} className="flex-none justify-start px-3 py-2 data-[state=active]:bg-accent"><Icon /> {label}</TabsTrigger>
           ))}
         </TabsList>
@@ -508,16 +495,7 @@ function HelpDialog({ tab = "start", tutorial, close }: { tab?: string; tutorial
             </div>
           </TabsContent>
           <TabsContent value="objectDocs" className="mt-0"><ObjectDocumentationHelp /></TabsContent>
-          <TabsContent value="keys" className="mt-0">
-            <div className="flex flex-col divide-y rounded-lg border">
-              {KEYS.map(([k, v]) => (
-                <div key={k} className="flex items-center justify-between gap-4 px-3 py-2">
-                  <span className="flex flex-wrap gap-1">{k.split(" / ").map((x) => <Kbd key={x} className="h-6 px-1.5 text-[11px] text-foreground">{x}</Kbd>)}</span>
-                  <span className="text-muted-foreground">{v}</span>
-                </div>
-              ))}
-            </div>
-          </TabsContent>
+          <TabsContent value="keys" className="mt-0"><ShortcutsHelp /></TabsContent>
         </div>
       </Tabs>
     </>

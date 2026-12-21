@@ -167,9 +167,10 @@ export const TUTORIALS = [
       'File › Create new track (Ctrl+N). Step 1 · Shape: pick a complete track or a ready shape, or choose Draw above the map and trace the whole track in one stroke (where you start is the finish line).',
       'Points: drag a point to move it, click the road where the yellow + appears to add one, right-click or Delete removes one. The Selected point panel under the map sets its Height and Road width here ×, for hills, bridges and wider parts; the height profile under it shows the result.',
       'Watch the Check box: red marks where the road runs into itself (move the points apart or raise one side into a bridge), orange marks turns that are too tight and slopes that are too steep. Ctrl+Z undoes a change to the layout.',
-      'Step 2 · Road: road and off-road width, walls and boost panels. Step 3 · Textures: the look of the road, grass and walls. Step 4 · Race: laps, shortcuts, item box rows, key checkpoints and respawns. Next and Back, at the bottom, go through the steps. Every value is explained under its box.',
+      'Step 2 · Road: road and off-road width, walls and boost panels. Step 3 · Textures: the look of the road, grass and walls. Step 4 · Effects: stretches of ice, mud, sand, dirt, a boost ramp, lava beside the road or a tunnel, weather and street lamps. Step 5 · Race: laps, shortcuts, item box rows, key checkpoints and respawns. Next and Back, at the bottom, go through the steps. Every value is explained under its box.',
       'Generate track: the road, walls, collision, checkpoints, CPU and item routes, respawns and item boxes are built, and the track opens in the editor.',
       'Export the model as OBJ (File › Export) and build course_model.brres with BrawlCrate, or import 3D models directly. Then Tools › Cups and tracks › Replace puts the saved track in a cup of the game.',
+      'To add a road to a track you already have, use Tools › Add a road (street creator): the same window, without a start line. Shape the road on its own, press Add road to track, then click the place on the track where it goes. It stays a road: move or turn it with its collision and objects, and Edit this road… in the Inspector changes it again.',
     ],
   },
   {

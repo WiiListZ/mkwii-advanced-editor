@@ -6,6 +6,7 @@
 
 import { buildPrimitive, PRIMITIVE_SHAPES, primitiveSpec } from './primitives.js';
 import { parseBRRES } from '../formats/brres.js';
+import { generateTrack } from './trackgen.js';
 
 export const PRIMITIVE_STORE_PATH = 'mkwii_editor_primitives.json';
 
@@ -28,8 +29,60 @@ export function writePrimitiveStore(store) {
 export const nextPrimitiveId = (store) => store.primitives.reduce((high, p) => Math.max(high, p.id), 0) + 1;
 
 export function primitiveName(entry) {
+  if (isStreet(entry)) return `Road ${entry.id}`;
   return `${PRIMITIVE_SHAPES[entry.spec?.shape] || 'Shape'} ${entry.id}`;
 }
+
+// ---- Roads of the street creator ---------------------------------------------------------------
+// A road is kept as its layout and settings (spec.points, spec.params), drawn in its own space (y = 0
+// is the ground where it was put), and the matrix that put it on the track. spec.ground holds what
+// each look for the ground under it (its pillars) found there, in order, so that the same road, and
+// so its collision, can be built again exactly.
+export const isStreet = (entry) => entry?.spec?.shape === 'street';
+
+// Objects that stay at the middle of the track whatever the road (weather): they do not follow it.
+export const STREET_FIXED_OBJECTS = new Set([0x2ee, 0x2ef]);
+
+// The road's own build, from its settings. ground: a function (x, z, top) for the first build, whose
+// answers are then recorded into `record`; or the recorded answers, played back.
+export function buildStreet(points, params, ground = null, record = null) {
+  let k = 0;
+  const groundAt = typeof ground === 'function'
+    ? (x, z, top) => { const y = ground(x, z, top); record?.push(y === null || y === undefined ? null : Math.round(y * 100) / 100); return y ?? null; }
+    : Array.isArray(ground) ? () => (k < ground.length ? ground[k++] : null) : () => null;
+  return generateTrack(points, { ...params, street: true, groundAt });
+}
+
+// The rotation about the vertical that takes the road's own +Z (from A) along dir [x, z], and its
+// angle in degrees (the change to an object's yaw).
+export function streetMatrix(target, dir, anchor = [0, 0, 0]) {
+  const l = Math.hypot(dir[0], dir[1]) || 1, fx = dir[0] / l, fz = dir[1] / l;
+  const r = [fz, 0, fx, 0, 1, 0, -fx, 0, fz];
+  const t = [0, 1, 2].map((row) => target[row] - (r[row * 3] * anchor[0] + r[row * 3 + 1] * anchor[1] + r[row * 3 + 2] * anchor[2]));
+  return [r[0], r[1], r[2], t[0], r[3], r[4], r[5], t[1], r[6], r[7], r[8], t[2]];
+}
+// An object's yaw (degrees) after the matrix turned it: forward = (sin yaw, cos yaw).
+export function turnedYaw(m, yaw) {
+  const a = (yaw || 0) * Math.PI / 180, f = [Math.sin(a), Math.cos(a)];
+  const x = m[0] * f[0] + m[2] * f[1], z = m[8] * f[0] + m[10] * f[1];
+  return Math.round(Math.atan2(x, z) * 180 / Math.PI * 100) / 100;
+}
+
+const streetCache = new Map();
+function streetCollision(entry) {
+  const key = JSON.stringify([entry.spec.points, entry.spec.params, entry.spec.ground]);
+  let local = streetCache.get(key);
+  if (!local) {
+    const out = buildStreet(entry.spec.points, entry.spec.params, entry.spec.ground || []);
+    local = { tris: [], flags: Array.from(out.flags) };
+    for (let t = 0; t < out.flags.length; t++) local.tris.push(Array.from(out.verts.subarray(t * 9, t * 9 + 9)));
+    if (streetCache.size > 8) streetCache.clear();
+    streetCache.set(key, local);
+  }
+  return local;
+}
+// The road's collision flags, in the order of entryCollision's triangles.
+export const streetCollisionFlags = (entry) => streetCollision(entry).flags;
 
 // The entry whose model is this course-model polygon.
 export function primitiveOfPart(store, modelName, partName) {
@@ -114,6 +167,7 @@ export const placedTriangles = (tris, matrix) => tris.map((tri) => [
 // The collision triangles of an entry, as they should be in the world now.
 export function entryCollision(entry) {
   if (entry.collision === null || entry.collision === undefined || !entry.matrix) return [];
+  if (isStreet(entry)) return placedTriangles(streetCollision(entry).tris, entry.matrix);
   return placedTriangles(buildPrimitive(primitiveSpec(entry.spec)), entry.matrix);
 }
 
@@ -166,7 +220,8 @@ export function moveTriangles(kcl, pairs, after) {
   return { verts, flags };
 }
 
-// Collision arrays without some triangles and with others added (all with `flag`).
+// Collision arrays without some triangles and with others added (all with `flag`, or each with its
+// own when `flag` is a list).
 export function editTriangles(kcl, remove, add, flag) {
   const count = kcl?.count || 0, drop = new Set(remove), keep = count - drop.size;
   const verts = new Float32Array((keep + add.length) * 9), flags = new Uint16Array(keep + add.length);
@@ -176,6 +231,6 @@ export function editTriangles(kcl, remove, add, flag) {
     verts.set(kcl.verts.subarray(t * 9, t * 9 + 9), n * 9);
     flags[n++] = kcl.flags[t];
   }
-  for (const tri of add) { verts.set(tri, n * 9); flags[n++] = flag; }
+  add.forEach((tri, k) => { verts.set(tri, n * 9); flags[n++] = Array.isArray(flag) || ArrayBuffer.isView(flag) ? flag[k] : flag; });
   return { verts, flags };
 }

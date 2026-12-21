@@ -18,6 +18,14 @@ export function smoothRoadGrades(samples, params, clearancePairs = []) {
     let largest = 0;
     for (let k = 0; k < n; k++) {
       const i = pass & 1 ? k : n - 1 - k, a = (i + n - 1) % n, b = (i + 1) % n;
+      // An open road (params.open) ends at its first and last samples: nothing before or after them.
+      if (params.open && i === n - 1) continue;
+      if (params.open && i === 0) {
+        const rise = y[1] - y[0], slopeLimit = (grade[0] + grade[1]) / 2 * run[0];
+        const excess = rise > slopeLimit ? rise - slopeLimit : rise < -slopeLimit ? rise + slopeLimit : 0, weight = 2 - fixed[0] - fixed[1];
+        if (excess && weight) { if (!fixed[0]) y[0] += excess / weight; if (!fixed[1]) y[1] -= excess / weight; largest = Math.max(largest, Math.abs(excess)); }
+        continue;
+      }
       const ca = 1 / run[a], cb = 1 / run[i], ci = -ca - cb;
       const limit = curvature * (grade[i] / .2) * (run[a] + run[i]) / 2;
       const value = y[a] * ca + y[i] * ci + y[b] * cb;

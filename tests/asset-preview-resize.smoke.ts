@@ -37,7 +37,7 @@ try {
   } else {
     worker = new Worker(new URL('../src/server.ts', import.meta.url).href);
     const port = await new Promise<number>((done) => { worker!.onmessage = (e) => e.data?.type === 'ready' && done(e.data.port); worker!.postMessage({ type: 'start', token: 'resize', settingsDir: temp }); });
-    browser = await puppeteer.launch({ executablePath: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+    browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
     page = await browser.newPage(); await page.setViewport({ width: 1500, height: 950 });
     await page.goto(`http://127.0.0.1:${port}/?t=resize`, { waitUntil: 'networkidle0' });
   }

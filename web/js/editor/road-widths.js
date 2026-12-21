@@ -12,6 +12,8 @@ export function smoothRoadWidths(frames, widths, options = {}) {
     for (const direction of [-1, 1]) {
       let at = i, distance = 0;
       for (let count = 1; count < n / 2; count++) {
+        // An open road (options.open) stops at its ends.
+        if (options.open && (at + direction < 0 || at + direction >= n)) break;
         const next = (at + direction + n) % n;
         distance += run[direction > 0 ? at : next];
         if (distance >= reach) break;

@@ -57,6 +57,9 @@ export function AddMenuItems({ Item, Separator }: { Item: any; Separator: any })
       <Item onSelect={() => ed.cmd("primitive")} disabled={!ed.doc.szs}>
         <Shapes className="text-amber-400" /> Primitive model (beta)…
       </Item>
+      <Item onSelect={() => ed.cmd("addStreet")} disabled={!ed.doc.szs}>
+        <Route className="text-amber-400" /> Road, drawn like a new track…
+      </Item>
       <Separator />
       <Item onSelect={() => ed.ops.addGroup("ENPT")}><KIND_ICON.ENPT /> New enemy route group</Item>
       <Item onSelect={() => ed.ops.addGroup("ITPT")}><KIND_ICON.ITPT /> New item route group</Item>
@@ -341,6 +344,7 @@ export function TitleBar() {
             {!home && <MenubarItem onSelect={cmd("trackAnimations")} disabled={!d.szs}><Film /> Animations of this track…</MenubarItem>}
             {!home && <MenubarItem onSelect={cmd("trackScene")} disabled={!d.szs}><Lightbulb /> Scene lights and cameras (SCN0)…</MenubarItem>}
             {!home && <MenubarItem onSelect={cmd("primitive")} disabled={!d.szs}><Shapes /> Add a primitive model (beta)…</MenubarItem>}
+            {!home && <MenubarItem onSelect={cmd("addStreet")} disabled={!d.szs}><Route /> Add a road (street creator)…</MenubarItem>}
             {!home && <MenubarItem onSelect={cmd("sculpt")} disabled={!d.szs}><Mountain /> Sculpt the track model (beta)…</MenubarItem>}
             <MenubarItem onSelect={cmd("mapColour")} disabled={!ed.workspace()}><MapIcon /> Minimap colour of the game…</MenubarItem>
             {!home && <MenubarItem onSelect={cmd("effects")} disabled={!d.szs}><Sparkles /> Effects of this track…</MenubarItem>}
@@ -401,11 +405,11 @@ export function TitleBar() {
           <MenubarTrigger>Help</MenubarTrigger>
           <MenubarContent>
             <MenubarItem onSelect={cmd("help")}><CircleHelp /> Help center <MenubarShortcut>F1</MenubarShortcut></MenubarItem>
+            <MenubarItem onSelect={cmd("shortcuts")}><Keyboard /> Keyboard shortcuts <MenubarShortcut>Ctrl+/</MenubarShortcut></MenubarItem>
             <MenubarItem onSelect={() => dialogs.open("help", { tab: "tutorials" })}><GraduationCap /> Tutorials</MenubarItem>
             <MenubarItem onSelect={() => dialogs.open("help", { tab: "tutorials", tutorial: "intro" })}><Video /> Tutorial: intro camera</MenubarItem>
             <MenubarItem onSelect={() => dialogs.open("help", { tab: "elements" })}><Puzzle /> Track elements explained</MenubarItem>
             <MenubarItem onSelect={() => dialogs.open("help", { tab: "collision" })}><BrickWall /> Collision types explained</MenubarItem>
-            <MenubarItem onSelect={() => dialogs.open("help", { tab: "keys" })}><Keyboard /> Mouse &amp; keyboard</MenubarItem>
             {!home && <MenubarItem onSelect={cmd("tour")}><BookOpen /> Guided tour</MenubarItem>}
             <MenubarSeparator />
             <MenubarItem onSelect={() => void versionNotes()}><ScrollText /> Release notes (version {APP_VERSION})</MenubarItem>

@@ -139,8 +139,10 @@ bpy.ops.export_scene.gltf(filepath=path[:-4] + '-object.glb', export_format='GLB
   console.log(`Whole-object animation: ${objectCHR.frames} frames`);
   const repeated = parseBRRES(await import3DModel(result, input, [1500, 200, 500]));
   const repeatedModel = repeated.models.find((m: any) => m.name === original.name);
-  if (repeatedModel.objects.length <= updated.objects.length || repeated.chr.size <= after.chr.size)
-    throw new Error("Importing a second animated model did not retain both animations");
+  // Both are in one animation: of several in a track, the game plays the last one only.
+  const moving = [...repeated.chr.values()].flatMap((entry: any) => [...entry.bones].filter(([name, bone]: any) => name.endsWith("_AnimBone") && Math.abs(evalTrack(bone.trans[0], entry.frames) - evalTrack(bone.trans[0], 0)) > 0.1).map(([name]: any) => name));
+  if (repeatedModel.objects.length <= updated.objects.length || repeated.chr.size !== 1 || new Set(moving).size !== 2 || !moving.includes(importedBone.name))
+    throw new Error(`Importing a second animated model did not retain both animations (${repeated.chr.size} CHR0; moving: ${moving.join(", ")})`);
   console.log(`Animated GLB → BRRES → SZS: ${updated.objects.length - original.objects.length} mesh, ${chr.frames} frames, bone X ${first} → ${last}, preview and archive verified`);
 } finally {
   if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe cleanup path");

@@ -24,6 +24,10 @@ export function PostEffectDialog({ close }: { close: (value: any) => void }) {
   const parsed = React.useMemo(() => { try { return file ? parsePostEffect(file.node.data) : null; } catch { return null; } }, [file]);
   const values = { ...(parsed?.values || {}), ...(edits[path] || {}) };
   const edit = (key: string, v: any) => setEdits((all) => ({ ...all, [path]: { ...(all[path] || {}), [key]: v } }));
+  // The 3D view follows the bloom the game starts with; closing the window goes back to the track's own.
+  const main = files.find((f: any) => /(^|\/)posteffect\.bblm$/.test(f.path)), mainEdits = main && edits[main.path];
+  React.useEffect(() => { if (main && mainEdits) editor.viewport?.setBloom({ ...parsePostEffect(main.node.data).values, ...mainEdits }); }, [main, mainEdits]);
+  React.useEffect(() => () => editor.refreshBloom(), []);
   const changed = Object.values(edits).some((e) => Object.keys(e).length);
 
   const apply = () => {
@@ -37,7 +41,7 @@ export function PostEffectDialog({ close }: { close: (value: any) => void }) {
   return <div className="flex h-full min-h-0 flex-col gap-3">
     <div className="shrink-0">
       <DialogTitle className="text-sm">Bloom and depth of field</DialogTitle>
-      <DialogDescription className="text-xs">The glow around bright parts (bloom) and the blur of far parts (depth of field) of this track. The 3D view does not draw them: check them in Dolphin.</DialogDescription>
+      <DialogDescription className="text-xs">The glow around bright parts (bloom) and the blur of far parts (depth of field) of this track. The 3D view shows the bloom of the track while you change it; the depth of field shows only in the game.</DialogDescription>
     </div>
     {!files.length ? <p className="text-xs text-muted-foreground">This track has no bloom or depth of field file (posteffect/posteffect.bblm or .bdof).</p> : <>
       <SelectBox aria-label="Effect file" value={path} onChange={(e) => setPath(e.target.value)} className="h-8 shrink-0 rounded-md border bg-background px-1.5 text-xs">

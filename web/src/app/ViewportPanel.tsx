@@ -79,7 +79,7 @@ export function ViewportPanel() {
           <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-xl border-2 border-dashed border-white/50 bg-black/45 px-8">
             <div className="max-w-md text-center">
               <div className="text-base font-semibold text-white">Drop files to open or add them</div>
-              <p className="mt-1.5 text-xs leading-relaxed text-white/70">A track (.szs), loose track files (course_model.brres, course.kcl, course.kmp…) or 3D models to add to the track (.fbx .glb .gltf .dae .obj .stl .ply).</p>
+              <p className="mt-1.5 text-xs leading-relaxed text-white/70">A track (.szs), loose track files (course_model.brres, course.kcl, course.kmp…) or 3D models to add to the track (.fbx .glb .gltf .dae .blend .obj .stl .ply).</p>
             </div>
           </div>
         )}

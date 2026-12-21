@@ -1,7 +1,7 @@
 import { deflateSync } from "node:zlib";
 import { crc32 } from "../web/js/formats/pulsar.js";
 
-export type Surface = "asphalt" | "grass" | "curb" | "barrier" | "stone" | "checker" | "boost" | "sky" | "dirt" | "sand" | "snow";
+export type Surface = "asphalt" | "grass" | "curb" | "barrier" | "stone" | "checker" | "boost" | "sky" | "dirt" | "sand" | "snow" | "ice" | "mud" | "lava" | "light" | "paint" | "yellow";
 const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
 const hash = (x: number, y: number) => {
   let n = Math.imul(x + 91, 374761393) ^ Math.imul(y + 157, 668265263);
@@ -44,6 +44,23 @@ export function generatedSurface(surface: Surface) {
     } else if (surface === "snow") {
       const shade = (grain - .5) * 12 + (coarse - .5) * 16 + (broad - .5) * 10;
       color = [222 + shade, 233 + shade, 243 + shade];
+    } else if (surface === "ice") {
+      const crack = Math.abs(noise(x, y, 6) - .5) < .012 || Math.abs(noise(y, x, 9) - .5) < .01 ? 30 : 0;
+      const shade = (coarse - .5) * 18 + (broad - .5) * 22 + (grain - .5) * 6;
+      color = [168 + shade + crack, 210 + shade + crack, 236 + shade * .6 + crack];
+    } else if (surface === "mud") {
+      const wet = noise(x, y, 5) > .58 ? -18 : 0, shade = (grain - .5) * 16 + (coarse - .5) * 26 + wet;
+      color = [86 + shade, 60 + shade * .8, 38 + shade * .6];
+    } else if (surface === "lava") {
+      const flow = noise(x, (y + Math.sin(x * .05) * 12 + 256) % 256, 8), crust = flow < .42;
+      const heat = (flow - .42) * 340 + (grain - .5) * 14;
+      color = crust ? [58 + (grain - .5) * 20, 34 + (grain - .5) * 12, 30] : [235 + heat * .1, 90 + heat, 18 + heat * .2];
+    } else if (surface === "paint" || surface === "yellow") {
+      const worn = (grain - .5) * 16 + (coarse - .5) * 14 - (grain > .97 ? 40 : 0);
+      color = surface === "paint" ? [236 + worn, 236 + worn, 228 + worn] : [238 + worn, 192 + worn, 40 + worn * .5];
+    } else if (surface === "light") {
+      const glow = 1 - Math.min(1, Math.hypot(x - 128, y - 128) / 181);
+      color = [238 + glow * 17, 226 + glow * 25, 170 + glow * 60];
     } else if (surface === "stone") {
       const row = Math.floor(y / 48), jointY = y % 48 < 3;
       const jointX = (x + (row % 2) * 48) % 96 < 3;

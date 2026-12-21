@@ -6,9 +6,10 @@ import { existsSync } from "node:fs";
 import { join, dirname, basename, resolve, sep } from "node:path";
 import { assets } from "./embedded.gen.ts";
 import { folderDialog, openDialog, saveDialog, revealInExplorer, openInBrowser, type FileFilter } from "./dialogs.ts";
-import { convert3DToBRRES, deleteBRRESModel, duplicateBRRESModel, exportBRRESModel, import3DModel, importBRRESPart, listModelAnimations, parseTriangleRanges } from "./model-operations.ts";
+import { convert3DToBRRES, deleteBRRESModel, duplicateBRRESModel, exportBRRESModel, import3DModel, importBRRESPart, listModelAnimations, previewModel, parseTriangleRanges } from "./model-operations.ts";
+import { addParentBones } from "./weighted-model.ts";
 import { importResourceAnimation } from "./asset-operations.ts";
-import { buildGeneratedTrackModels, buildMinimapModel } from "./generated-track-models.ts";
+import { addGeneratedStreet, buildGeneratedTrackModels, buildMinimapModel } from "./generated-track-models.ts";
 import { dolphinDataFolder, findDolphin, findGame, gameIdOf, geckoCodeState, launchDolphin, withCheatsOn, withGeckoCode } from "./dolphin.ts";
 // @ts-ignore Shared code generator.
 import { LAP_CODE, lapCode } from "../web/js/editor/game-codes.js";
@@ -416,12 +417,23 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
       return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
     }
 
+    case "add-parent-bones": {
+      if (req.method !== "POST") return json({ error: "POST required" }, 405);
+      const dir = await mkdtemp(join(tmpdir(), "mkwii-parent-bones-"));
+      try {
+        const bones = JSON.parse(url.searchParams.get("bones") || "[]");
+        if (!Array.isArray(bones) || !bones.length || !bones.every((name) => typeof name === "string")) throw new Error("No bones given");
+        const result = await addParentBones(new Uint8Array(await req.arrayBuffer()), url.searchParams.get("model") || "", bones, dir);
+        return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
+      } finally { await rm(dir, { recursive: true, force: true }); }
+    }
+
     case "delete-animation": {
       if (req.method !== "POST") return json({ error: "POST required" }, 405);
       const dir = await mkdtemp(join(tmpdir(), "mkwii-chr-remove-"));
       try {
         const result = await removeCHR0(new Uint8Array(await req.arrayBuffer()), url.searchParams.get("name") || "", dir);
-        return new Response(result, { headers: { "content-type": "application/octet-stream" } });
+        return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
       } finally { await rm(dir, { recursive: true, force: true }); }
     }
 
@@ -431,7 +443,7 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
       const split = Number(url.searchParams.get("donorLength"));
       if (!Number.isInteger(split) || split <= 0 || split >= body.length) return json({ error: "Invalid animation request" }, 400);
       const result = await importResourceAnimation(body.subarray(split), body.subarray(0, split), url.searchParams.get("name") || "");
-      return new Response(result, { headers: { "content-type": "application/octet-stream" } });
+      return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
     }
 
     case "stage-file": {
@@ -456,6 +468,10 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
       if (!filePath || !existsSync(filePath)) return json({ error: "File not found: " + filePath }, 404);
       return json({ animations: await listModelAnimations(filePath) });
 
+    case "model-preview":
+      if (!filePath || !existsSync(filePath)) return json({ error: "File not found: " + filePath }, 404);
+      return new Response(binary(await previewModel(filePath)), { headers: { "content-type": "model/gltf-binary" } });
+
     case "import-model": {
       if (req.method !== "POST") return json({ error: "POST required" }, 405);
       const target = (url.searchParams.get("target") || "").split(",").map(Number);
@@ -474,8 +490,9 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
 
     case "convert-model-brres": {
       if (req.method !== "POST" || !filePath) return json({ error: "POST with a model path required" }, 400);
-      const result = await convert3DToBRRES(filePath, url.searchParams.get("animation") || "", url.searchParams.get("name") || undefined);
-      return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
+      const warnings: string[] = [];
+      const result = await convert3DToBRRES(filePath, url.searchParams.get("animation") || "", url.searchParams.get("name") || undefined, warnings);
+      return new Response(binary(result), { headers: { "content-type": "application/octet-stream", "x-import-warnings": encodeURIComponent(JSON.stringify(warnings)) } });
     }
 
     case "generated-track-textures": {
@@ -492,6 +509,16 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
       return new Response(await buildGeneratedTrackModels(await req.json(), {
         workspace: String(settings.workspace || ""), commonPath: String(settings.commonPath || ""), partsFolder: String(settings.partsFolder || ""),
       }), { headers: { "content-type": "application/octet-stream" } });
+    }
+
+    // The street creator's road, added to the track's course_model.brres: { course: base64, model }.
+    case "generated-street": {
+      if (req.method !== "POST") return json({ error: "POST required" }, 405);
+      const settings = await readSettings(), body = await req.json();
+      const result = await addGeneratedStreet(new Uint8Array(Buffer.from(String(body.course || ""), "base64")), body.model, {
+        workspace: String(settings.workspace || ""), commonPath: String(settings.commonPath || ""), partsFolder: String(settings.partsFolder || ""),
+      });
+      return new Response(Buffer.from(result.data), { headers: { "content-type": "application/octet-stream", "x-import-warnings": encodeURIComponent(JSON.stringify(result.warnings)) } });
     }
 
     case "generated-minimap": {

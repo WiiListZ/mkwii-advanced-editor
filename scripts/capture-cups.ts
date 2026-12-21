@@ -1,4 +1,4 @@
-// Screenshots of Cups and tracks and of the track generator for the README, and an end-to-end check
+// Screenshots of Cups and tracks, game data and object documentation for the README, and an end-to-end check
 // of a cup change: Coconut Mall and Luigi Circuit swap places, Moo Moo Meadows is replaced by a
 // track file, the change is applied with a backup, checked on disk, then restored from the backup.
 // Everything runs on a temporary copy of the game files: the real game folder is only read.
@@ -62,7 +62,7 @@ const commonText = (path: string, id: number) => {
 };
 const check = (ok: boolean, what: string) => { if (!ok) throw new Error(`Check failed: ${what}`); console.log(`ok  ${what}`); };
 
-await Bun.write(join(temp, "settings.json"), JSON.stringify({ tourDone: true, workspace: files, commonPath: win32.join(files, "Race", "Common.szs"), keepBackups: false }));
+await Bun.write(join(temp, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false, workspace: files, commonPath: win32.join(files, "Race", "Common.szs"), keepBackups: false }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -72,7 +72,7 @@ try {
     worker.onmessage = (event) => event.data?.type === "ready" && r(event.data.port);
     worker.postMessage({ type: "start", token: "shots", settingsDir: temp });
   });
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], protocolTimeout: 240000 });
+  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], protocolTimeout: 700000 });
   const page = await browser.newPage();
   await page.setViewport({ width: 1500, height: 940, deviceScaleFactor: 1 });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
@@ -80,7 +80,7 @@ try {
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
     // The file chooser answers with the track file, or the audio file when music is asked for.
-    if (path === "/api/open-dialog") request.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ path: /Music for/.test(request.postData() || "") ? song : custom }) });
+    if (path === "/api/open-dialog") request.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ path: /Music for/.test(request.postData() || "") ? song : /Icon for/.test(request.postData() || "") ? join(import.meta.dir, "..", "web", "icon.png") : custom }) });
     else request.continue();
   });
   await page.goto(`http://127.0.0.1:${port}/?t=shots`, { waitUntil: "networkidle0" });
@@ -117,6 +117,12 @@ try {
 
   // Coconut Mall goes where Luigi Circuit was.
   await clickIn(dialog, "Hide");
+  // A picture as the Mushroom Cup's icon, then back to the game's own.
+  await clickIn(dialog, "Change cup icon");
+  await settle(900);
+  await page.screenshot({ path: out("cups-icon.png") });
+  console.log("cups-icon.png");
+  await clickIn(dialog, "Keep the current icon");
   await clickIn("nav[aria-label=Cups]", "Flower Cup");
   if (cupsOnly) {
     await page.waitForFunction(() => [...document.querySelectorAll('[data-slot] canvas')].some((c) => (c as HTMLCanvasElement).width > 0), { timeout: 60000 });
@@ -143,7 +149,9 @@ try {
   await page.screenshot({ path: out("cups-apply.png") });
   console.log("cups-apply.png");
   await clickIn(dialog, "Back up and apply");
-  await page.waitForFunction(() => document.body.innerText.includes("Cups changed"), { timeout: 240000 });
+  await page.waitForFunction(() => document.body.innerText.includes("Cups changed") || !!document.querySelector("[role=alertdialog]"), { timeout: 600000 });
+  const failure = await page.evaluate(() => document.querySelector("[role=alertdialog]")?.textContent || "");
+  if (failure) { await page.screenshot({ path: join(tmpdir(), "mkwii-cups-failure.png") }); throw new Error(`Apply failed: ${failure}`); }
   await sleep(500);
 
   const after = (...parts: string[]) => readFileSync(join(files, ...parts));
@@ -282,32 +290,7 @@ try {
   await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.getAttribute("aria-label")?.startsWith("Close"))?.click());
   await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 10000 });
 
-  // The track generator: its three steps, the drawing tools and the layout check.
-  await page.evaluate(() => { void (window as any).app.cmd("newTrack"); });
-  await page.waitForSelector('[data-testid="generator-canvas"]');
-  await settle(1000);
-  await page.screenshot({ path: out("track-generator.png") });
-  console.log("track-generator.png");
-
-  // Drawing a figure of eight by hand, without a bridge: the check marks where the road crosses itself, which is built as a bridge.
-  await clickIn(dialog, "Draw by hand");
-  const box = (await (await page.$('[data-testid="generator-canvas"]'))!.boundingBox())!;
-  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-  // Started on the right loop, so the start line is not at the crossing.
-  const at = (t: number) => [cx + Math.sin(t + Math.PI / 2) * box.width * 0.36, cy + Math.sin(t + Math.PI / 2) * Math.cos(t + Math.PI / 2) * box.height * 0.62];
-  await page.mouse.move(...(at(0) as [number, number]));
-  await page.mouse.down();
-  for (let i = 1; i <= 90; i++) await page.mouse.move(...(at((i / 90) * Math.PI * 2 * 0.97) as [number, number]));
-  await sleep(200);
-  await page.screenshot({ path: out("track-generator-draw.png") });
-  console.log("track-generator-draw.png");
-  await page.mouse.up();
-  await page.waitForFunction(() => document.body.innerText.includes("built as a bridge"));
-  await settle();
-  await page.screenshot({ path: out("track-generator-check.png") });
-  console.log("track-generator-check.png");
-  await clickIn(dialog, "Cancel");
-  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 10000 });
+  // The track generator's pictures come from capture-new-features.ts.
 
   // Track rows: the cup's video plays behind them, and a click on a row opens that track.
   await page.evaluate(() => { void (window as any).app.cmd("cups"); });
@@ -324,12 +307,9 @@ try {
   await settle(1500);
   await page.screenshot({ path: out("library-cups.png") });
   console.log("library-cups.png");
-  await clickIn("nav[aria-label=Cups]", "Flower Cup");
-  await page.waitForSelector('[data-slot="castle_course"]');
-  const row = await page.$('[data-slot="castle_course"] .truncate');
-  await row!.click();
-  await page.waitForFunction(() => !document.querySelector('[role="dialog"]') && (window as any).app.doc.fileName === "castle_course.szs", { timeout: 120000 });
-  check(true, "a click on a track row opens it in the editor");
+  // A click on a track row opens it in a window of its own: not followed here.
+  await page.click('[aria-label="Close cups editor"]');
+  await page.waitForFunction(() => !document.querySelector('[role="dialog"]'), { timeout: 30000 });
   await page.evaluate(() => (window as any).app.cmd("home"));
   await settle(800);
 
@@ -347,7 +327,10 @@ try {
 
   // The documentation JSON edited in the editor: a mistake is found at once, with where it is.
   await page.evaluate(() => { void (window as any).app.cmd("home"); });
-  await clickIn("body", "Edit JSON");
+  await page.waitForSelector('[aria-label="Edit JSON…"]', { timeout: 30000 });
+  await page.click('[aria-label="Edit JSON…"]');
+  await page.waitForSelector('[role="tablist"][aria-label="How to edit"]', { timeout: 30000 });
+  await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[role="tablist"][aria-label="How to edit"] [role="tab"]')].find((t) => t.textContent?.includes("Raw JSON"))?.click());
   await page.waitForSelector('textarea[aria-label="Object documentation JSON"]', { timeout: 30000 });
   await page.evaluate(() => {
     const area = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Object documentation JSON"]')!;

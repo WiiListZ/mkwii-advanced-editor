@@ -2,7 +2,8 @@
 
 import * as THREE from 'three';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { decodeTexture, evalTrack, formatHasAlpha } from '../formats/brres.js';
+import { decodeTexture, evalTrack, formatHasAlpha, textureLevelsSize } from '../formats/brres.js';
+import { vertexMatrix } from '../formats/model-pose.js';
 import { canUseTEV, makeTEVMaterial, setTexMatrix } from './tevmaterial.js';
 
 const DEG = Math.PI / 180;
@@ -17,6 +18,35 @@ export function mainModel(brres, preferred) {
   return ms.find((m) => m.name === preferred)
     || ms.find((m) => !/shadow|-low|_low|lod/i.test(m.name))
     || ms[0] || null;
+}
+
+// Decoded textures, by the bytes they were decoded from: the track model is built again after every
+// change to it (a move, a new part), and its textures, which did not change, are not decoded again.
+// Kept for the viewport only (Three.js does not change the pixels it is given).
+const DECODED_LIMIT = 160 * 1024 * 1024;
+const decoded = new Map();
+let decodedSize = 0;
+function hashBytes(bytes, h = 0x811c9dc5, g = 0x9e3779b1) {
+  for (let i = 0; i < bytes.length; i++) { h = Math.imul(h ^ bytes[i], 0x01000193); g = Math.imul(g ^ bytes[i], 0x85ebca6b) + i; }
+  return `${(h >>> 0).toString(36)}${(g >>> 0).toString(36)}`;
+}
+function decodedTexture(tex0, palette) {
+  let key = null;
+  try {
+    const d = tex0.reader?.d, size = textureLevelsSize(tex0.width, tex0.height, tex0.format, 1);
+    if (d instanceof Uint8Array && tex0.dataOffset >= 0 && tex0.dataOffset + size <= d.length) {
+      key = `${tex0.format}|${tex0.width}|${tex0.height}|${hashBytes(d.subarray(tex0.dataOffset, tex0.dataOffset + size))}`;
+      if ([8, 9, 10].includes(tex0.format)) key += palette?.colors ? `|${hashBytes(palette.colors)}` : '|-';
+    }
+  } catch { key = null; }
+  const found = key && decoded.get(key);
+  if (found) { decoded.delete(key); decoded.set(key, found); return found; }
+  const rgba = decodeTexture(tex0, palette);
+  if (key && rgba.length < DECODED_LIMIT / 4) {
+    decoded.set(key, rgba); decodedSize += rgba.length;
+    for (const [old, pixels] of decoded) { if (decodedSize <= DECODED_LIMIT) break; decoded.delete(old); decodedSize -= pixels.length; }
+  }
+  return rgba;
 }
 
 export class BrresModelBuilder {
@@ -38,7 +68,7 @@ export class BrresModelBuilder {
     let tex = null;
     if (tex0) {
       const pal = this.brres.palettes.get(layer.palette) || this.brres.palettes.get(name) || null;
-      const rgba = decodeTexture(tex0, pal);
+      const rgba = decodedTexture(tex0, pal);
       tex = new THREE.DataTexture(rgba, tex0.width, tex0.height, THREE.RGBAFormat);
       tex.colorSpace = raw ? THREE.NoColorSpace : THREE.SRGBColorSpace;
       tex.wrapS = WRAP[layer.wrapS] ?? THREE.RepeatWrapping;
@@ -130,7 +160,7 @@ export class BrresModelBuilder {
       if (!drawsByObject.has(d.object)) drawsByObject.set(d.object, []);
       drawsByObject.get(d.object).push(d);
     }
-    const matCache = new Map();
+    const matCache = new Map(), blended = new Map(), rest = bones.map((b) => b.world);
     const v = new THREE.Vector3(), n = new THREE.Vector3(), nm = new THREE.Matrix3();
 
     model.objects.forEach((obj, oi) => {
@@ -157,6 +187,12 @@ export class BrresModelBuilder {
           const bind = skeleton ? bindWorld[rigid] : boneWorld[rigid];
           v.applyMatrix4(bind);
           if (nrm) n.applyMatrix3(nm.setFromMatrix4(bind)).normalize();
+        }
+        if (!skeleton && rigid === undefined) {
+          // Shared by several bones: where they put it, which is not where it was rigged once they moved.
+          if (!blended.has(id)) blended.set(id, model.weights.has(id) || model.envBone.has(id) ? m4(vertexMatrix(model, id, rest)) : null);
+          const place = blended.get(id);
+          if (place) { v.applyMatrix4(place); if (nrm) n.applyMatrix3(nm.setFromMatrix4(place)).normalize(); }
         }
         v.toArray(pos, i * 3);
         if (nrm) n.toArray(nrm, i * 3);

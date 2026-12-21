@@ -203,7 +203,7 @@ export function ModelPartsDialog({ close }: { close: (v: any) => void }) {
     if (!part) return null;
     if (piece) return { min: piece.min, max: piece.max };
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < part.positions.length; i++) { const a = i % 3; min[a] = Math.min(min[a], part.positions[i]); max[a] = Math.max(max[a], part.positions[i]); }
+    for (let i = 0; i < part.posed.length; i++) { const a = i % 3; min[a] = Math.min(min[a], part.posed[i]); max[a] = Math.max(max[a], part.posed[i]); }
     return { min, max };
   }, [part, piece]);
   const collision = React.useMemo(() => {

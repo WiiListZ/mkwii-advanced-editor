@@ -13,7 +13,7 @@ const files = win32.normalize(resolve(game));
 const out = (name: string) => join(import.meta.dir, "..", "docs", "images", name);
 const temp = mkdtempSync(join(tmpdir(), "mkwii-model-shots-"));
 const glb = win32.join(win32.normalize(temp), "model.glb");
-await Bun.write(join(temp, "settings.json"), JSON.stringify({ tourDone: true, workspace: files, commonPath: win32.join(files, "Race", "Common.szs") }));
+await Bun.write(join(temp, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false, workspace: files, commonPath: win32.join(files, "Race", "Common.szs") }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

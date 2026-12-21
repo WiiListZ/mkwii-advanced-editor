@@ -1,7 +1,7 @@
 import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { rszstPath, wszstPath } from "./chr0-import.ts";
+import { readWithRiiStudio, rszstPath, wszstPath } from "./chr0-import.ts";
 // @ts-ignore Shared BRRES reader.
 import { parseBRRES } from "../web/js/formats/brres.js";
 
@@ -15,7 +15,8 @@ const safeName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0,
 const changed = (samples: number[]) => samples.some((value) => Math.abs(value - samples[0]) > 1e-6);
 const curve = (values: number[]) => ({ keyframes: values.map((value, frame) => ({ frame, value,
   tangent: (values[Math.min(values.length - 1, frame + 1)] - values[Math.max(0, frame - 1)]) / (frame === 0 || frame === values.length - 1 ? 1 : 2) })) });
-const colorWord = (rgba: number[]) => rgba.reduce((word, value) => ((word << 8) | Math.max(0, Math.min(255, Math.round(value * 255)))) >>> 0, 0);
+// An imported material doubles its colour after multiplying the texture by it: half is the texture as it is.
+const colorWord = ([r, g, b, a = 1]: number[]) => [r * 128 / 255, g * 128 / 255, b * 128 / 255, a].reduce((word, value) => ((word << 8) | Math.max(0, Math.min(255, Math.round(value * 255)))) >>> 0, 0);
 
 async function run(executable: string, cwd: string, ...args: string[]) {
   const child = Bun.spawn([executable, ...args], { cwd, env: process.env, stdout: "pipe", stderr: "pipe", windowsHide: true });
@@ -46,15 +47,13 @@ export async function attachMaterialAnimations(brres: Uint8Array, animation: Mat
     }
   }
   if (!srts.length && !clrs.length) return brres;
-  if (before.srt.size + Number(!!srts.length) > 8) throw new Error("The course already has 8 SRT0 texture animations");
   const name = safeName(animation.name);
   let srtName = `${name}_SRT`, clrName = `${name}_CLR`;
   for (let i = 1; before.srt.has(srtName); i++) srtName = `${name.slice(0, 22)}_${i}_SRT`;
   for (let i = 1; before.clr.has(clrName); i++) clrName = `${name.slice(0, 22)}_${i}_CLR`;
   const source = join(dir, "material-source.brres"), jsonPath = join(dir, "material.json"), converted = join(dir, "material-converted.brres");
   await writeFile(source, brres);
-  await run(rszst, dir, "brres-to-json", source, jsonPath);
-  const json = JSON.parse(await readFile(jsonPath, "utf8"));
+  const json = await readWithRiiStudio(rszst, source, jsonPath, dir);
   if (srts.length) json.srts.push({ name: srtName, sourcePath: "", frameDuration: animation.frames, wrapMode: "Repeat", xformModel: 0, matrices: srts });
   if (clrs.length) {
     const tracks: any[] = [];

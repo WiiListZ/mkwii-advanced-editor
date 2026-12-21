@@ -24,7 +24,7 @@ try {
     worker.onmessage = (e) => e.data?.type === "ready" && done(e.data.port);
     worker.postMessage({ type: "start", token: "multi-window", settingsDir: temp });
   });
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true,
+  browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true,
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
   const parent = await browser.newPage();
   parent.on("pageerror", (e) => errors.push(e.message));

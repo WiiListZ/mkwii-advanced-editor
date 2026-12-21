@@ -11,15 +11,17 @@ import { TrackDocument, KIND_LABEL, SECTION_LABEL } from "../../js/editor/docume
 import { Viewport, LAYERS } from "../../js/editor/viewport.js";
 import { Ops, copiesCenter } from "../../js/editor/ops.js";
 import { GameAssets } from "../../js/editor/assets.js";
-import { generateTrackArchive } from "./generated-track";
-import { trackDraft } from "./track-draft";
+import { addObjectFiles, generateTrackArchive } from "./generated-track";
+import { HeightMap } from "../../js/editor/heightmap.js";
+import { OBJECT_FILES } from "../../js/data/object-files.js";
+import { trackDraft, streetDraft } from "./track-draft";
 import { validate } from "../../js/editor/validate.js";
 import { isYaz0, yaz0Decompress } from "../../js/formats/yaz0.js";
 import { isU8, parseU8, buildU8, findFile, setFile, setFilePath, deleteFilePath, newSzsTree, listFiles } from "../../js/formats/u8.js";
 import { parseKMP, buildKMP, make } from "../../js/formats/kmp.js";
 import { introChain, introIndex, introPose, introTimeline, selectionIndex, setCameraHeader, setIntroChain, simulateCamera } from "../../js/editor/cameras.js";
 import { appendShot, fixIntroShots, introKeyframes, introShotIssues, moveKey, removeKey, setKeyPose, shotSpeedLimits, splitShot } from "../../js/editor/intro-keys.js";
-import { COLLISION_SHAPES, KCL_MAX_TRIANGLES, appendCollisionTriangles, buildCollisionShape, collisionBoxFromTriangles, collisionCoverage, collisionOfModel, deleteCollisionTriangles, duplicateCollisionTriangles, flipCollisionTriangles, isFloorTriangle, modelCollisionTriangles, simplifyCollisionTriangles, transformCollisionTriangles } from "../../js/editor/collision.js";
+import { COLLISION_SHAPES, KCL_MAX_TRIANGLES, appendCollisionTriangles, buildCollisionShape, collisionBoxFromTriangles, collisionCoverage, collisionOfModel, deleteCollisionTriangles, duplicateCollisionTriangles, flipCollisionTriangles, isFloorTriangle, modelCollisionTriangles, pieceTriangles, simplifyCollisionTriangles, transformCollisionTriangles } from "../../js/editor/collision.js";
 import { snapshotCollision, appendCopiedCollision } from "../../js/editor/copy-collision.js";
 import { buildRKG, COUNTDOWN_FRAMES, COURSE_NAMES, parseRKG } from "../../js/formats/rkg.js";
 import { attachRecordedPath, buildGhostDrive, ghostCamera, ghostPoseAt, ghostTrackCheck, previewGhost } from "../../js/editor/ghost-drive.js";
@@ -32,17 +34,20 @@ import { primitiveOBJ, primitiveSpec } from "../../js/editor/primitives.js";
 import { frameStarts, frameTextureNames, patternWithFrames, textureLayers } from "../../js/editor/animated-texture.js";
 import { LAP_PATCH_PARTS, lapPatchFiles, lapPatchParts, lapPatchState, setLapPatch } from "../../js/editor/lap-patch.js";
 import { writePAT0 } from "../../js/formats/pat0.js";
+import { joinedMotion } from "../../js/formats/anim-merge.js";
+import { parsePostEffect } from "../../js/formats/posteffect.js";
 import { objectTextureAnimationPlayback } from "../../js/data/object-texture-animations.js";
 import { IMPORT_STORE_PATH, addImport, importOfPart, importPartIndices, readImportStore, writeImportStore } from "../../js/editor/import-store.js";
-import { PRIMITIVE_STORE_PATH, composeMove, editTriangles, entryCollision, matchTrianglePairs, matchTriangles, moveTriangles, nextPrimitiveId, partsBox, placedTriangles, placementMatrix, primitiveName, primitiveOfPart, readPrimitiveStore, standPoint, writePrimitiveStore } from "../../js/editor/primitive-store.js";
+import { PRIMITIVE_STORE_PATH, STREET_FIXED_OBJECTS, applyMatrix, buildStreet, composeMove, editTriangles, entryCollision, isStreet, moveMatrix, streetMatrix, turnedYaw, matchTrianglePairs, matchTriangles, moveTriangles, nextPrimitiveId, partsBox, placedTriangles, placementMatrix, primitiveName, primitiveOfPart, readPrimitiveStore, standPoint, writePrimitiveStore } from "../../js/editor/primitive-store.js";
 import { parseKCL, buildKCL, patchKCLFlags } from "../../js/formats/kcl.js";
 import { followModelChange, modelTriangles } from "../../js/editor/collision-follow.js";
+import { moveModelParts, partsBounds, wholeParts } from "../../js/editor/model-move.js";
 import { readSculptModel } from "../../js/editor/model-sculpt.js";
 import { hiddenParts, objectShownInRace } from "../../js/editor/race-visibility.js";
 import { kclFromJSON, kclToJSON, kmpFromJSON, kmpToJSON } from "../../js/formats/track-json.js";
 import { GATE_TYPES, gateAcross, gatePair, routeDirection } from "../../js/editor/trigger-gate.js";
 import { parseOBJ, kclToOBJ, modelToOBJ } from "../../js/formats/obj.js";
-import { DIRECT_FORMATS, clearBRRESPolygon, isBRRES, parseBRRES, polygonPieces, resetPieceMemory, replaceBRRESTexture, restBRRESPartsOnPoint, setCHR0Loop, textureLevelsSize, transformBRRESPart, translateBRRESPart, writeTEX0 } from "../../js/formats/brres.js";
+import { DIRECT_FORMATS, clearBRRESPolygon, isBRRES, parseBRRES, polygonPieces, resetPieceMemory, replaceBRRESTexture, restBRRESPartsOnPoint, setCHR0Loop, textureLevelsSize, writeTEX0 } from "../../js/formats/brres.js";
 import { BrresModelBuilder, mainModel } from "../../js/editor/brresmodel.js";
 import { BUILTIN_OBJECTS, KCL_TYPES, OBJECT_DISPLAY, OBJECT_INFO, TRACK_NAMES, makeFlag, objectDisplayY, parseObjFlow, trackKind, trackLabel } from "../../js/data/defs.js";
 import { collisionDocumentation, defaultCollisionDocumentation, parseCollisionDocumentation, useDefaultCollisionDocumentation } from "../../js/data/collision-documentation.js";
@@ -54,8 +59,8 @@ import { isItemSlot, isStatsFile } from "../../js/formats/params.js";
 
 export const PATH_KINDS = ["ENPT", "ITPT", "CKPT", "POTI"];
 export const LAYER_LABEL: Record<string, string> = { VISUAL: "Track model", SKY: "Sky", KCL: "Collision", MODEL: "Reference model", GRID: "Grid", ...SECTION_LABEL };
-const PERSISTED = ["workspace", "riivolutionXml", "cameraPreview", "hideGrid", "confirmModelDrop", "askModelScale", "partsFolder", "favoriteObjects", "favoriteModelSources", "favoriteModelParts", "iconSize", "checkpointWidth", "autoCheckpointWidth", "pathWidth", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showDescriptions", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "textureBrushSize", "uiFont", "offerCopyUpdates", "keepBackups", "keepVersions", "versionsKept", "map2DAddSeveral", "map2DAlign", "introFollow", "introTimelineHeight", "dragToMove", "hideMoveArrows", "trackVideoPreviews", "discordActivity", "collisionCopyChoices", "saveCheckWarnings"] as const;
-const VIEW_SETTINGS = new Set<keyof Settings>(["hideGrid", "iconSize", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "dragToMove", "hideMoveArrows"]);
+const PERSISTED = ["workspace", "riivolutionXml", "cameraPreview", "hideGrid", "confirmModelDrop", "askModelScale", "partsFolder", "favoriteObjects", "favoriteModelSources", "favoriteModelParts", "iconSize", "checkpointWidth", "autoCheckpointWidth", "pathWidth", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showBloom", "showDescriptions", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "textureBrushSize", "uiFont", "offerCopyUpdates", "keepBackups", "keepVersions", "versionsKept", "map2DAddSeveral", "map2DAlign", "introFollow", "introTimelineHeight", "dragToMove", "hideMoveArrows", "trackVideoPreviews", "discordActivity", "collisionCopyChoices", "saveCheckWarnings"] as const;
+const VIEW_SETTINGS = new Set<keyof Settings>(["hideGrid", "iconSize", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showBloom", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "dragToMove", "hideMoveArrows"]);
 const textEncoder = new TextEncoder();
 const sameBytes = (a: Uint8Array, b: Uint8Array) => {
   if (a.length !== b.length) return false;
@@ -69,7 +74,7 @@ export interface Settings {
   iconSize: number; checkpointWidth: number; autoCheckpointWidth: boolean; pathWidth: number; recent: string[];
   modelMode: "real" | "simple" | "markers"; displayMode: "visual" | "collision" | "both";
   modelEditing: boolean; smartAlignment: boolean;
-  animations: boolean; showLabels: boolean; selectionBox: boolean; showAreaVolumes: boolean; areaOutlinesThroughWalls: boolean; showEffects: boolean; showDescriptions: boolean; quality: "high" | "medium" | "low";
+  animations: boolean; showLabels: boolean; selectionBox: boolean; showAreaVolumes: boolean; areaOutlinesThroughWalls: boolean; showEffects: boolean; showBloom: boolean; showDescriptions: boolean; quality: "high" | "medium" | "low";
   flySpeed: number; lookSensitivity: number; hideCursorWhileLooking: boolean; textureBrushSize: number;
   dragToMove: boolean; hideMoveArrows: boolean;
   trackVideoPreviews: boolean; discordActivity: boolean;
@@ -87,7 +92,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS = {
   collisionCopyChoices: {},
   iconSize: 150, checkpointWidth: 3000, autoCheckpointWidth: true, pathWidth: 20, trackVideoPreviews: true, discordActivity: true, saveCheckWarnings: true,
-  modelMode: "real", displayMode: "visual", modelEditing: true, smartAlignment: false, animations: true, showLabels: true, selectionBox: false, showAreaVolumes: true, areaOutlinesThroughWalls: false, showEffects: true, showDescriptions: true, quality: "high",
+  modelMode: "real", displayMode: "visual", modelEditing: true, smartAlignment: false, animations: true, showLabels: true, selectionBox: false, showAreaVolumes: true, areaOutlinesThroughWalls: false, showEffects: true, showBloom: true, showDescriptions: true, quality: "high",
   flySpeed: 1, lookSensitivity: 1, hideCursorWhileLooking: true, dragToMove: false, hideMoveArrows: false, textureBrushSize: 8, confirmModelDrop: true, askModelScale: true, hideGrid: true, cameraPreview: true, uiFont: "default", offerCopyUpdates: true, keepBackups: true, keepVersions: true, versionsKept: 20, map2DAddSeveral: false, map2DAlign: false, introFollow: true, introTimelineHeight: 118,
 } satisfies Partial<Settings>;
 
@@ -251,8 +256,8 @@ export class Editor {
       return !!this.doc.szs && !names.some((n) => findFile(this.doc.szs, `${n}.brres`)) && names.some((n) => assets?.library?.find(n));
     };
     const d = this.doc;
-    d.on("change", () => { this.introCache.clear(); this.bump("doc"); this.scheduleValidate(); this.refreshCameraViews(); });
-    d.on("load", () => { this.collisionChoiceTrack = null; resetPieceMemory(); this.textureOriginals.clear(); this.bump("doc"); this.bump("selection"); this.scheduleValidate(); });
+    d.on("change", () => { this.introCache.clear(); this.bump("doc"); this.scheduleValidate(); this.refreshCameraViews(); this.refreshBloom(); });
+    d.on("load", () => { this.refreshBloom(); this.collisionChoiceTrack = null; resetPieceMemory(); this.textureOriginals.clear(); this.bump("doc"); this.bump("selection"); this.scheduleValidate(); });
     d.on("selection", () => { if (d.selection.size) { this.selectedAnimation = null; this.selectedLook = null; } this.cameraFrame = 0; this.bump("selection"); this.refreshCameraViews(); });
     d.on("live", () => { this.introCache.clear(); this.bump("live"); this.refreshCameraViews(); });
     d.on("kcl", () => { this.bump("kcl"); this.scheduleValidate(); });
@@ -267,11 +272,20 @@ export class Editor {
     for (const fn of this.listeners) fn();
   }
 
+  // The glow of the open track in the 3D view, as its bloom file says now.
+  refreshBloom() {
+    const file = this.doc.szs && findFile(this.doc.szs, "posteffect.bblm");
+    let values: any = null;
+    try { values = file ? parsePostEffect(file.data).values : null; } catch { /* shown as a track without one */ }
+    this.viewport?.setBloom(values);
+  }
+
   // ---- Viewport -------------------------------------------------------------------------
   attachViewport(container: HTMLElement) {
     if (this.viewport) { container.append(this.viewport.renderer.domElement); this.viewport.resize(); return; }
     const vp = new Viewport(container, this.doc);
     this.viewport = vp;
+    this.refreshBloom();
     this.assets = new GameAssets(vp);
     vp.objectModelProvider = (id: number) => this.assets.objectModel(id);
     vp.startModelProvider = () => this.assets.kart || null;
@@ -279,7 +293,7 @@ export class Editor {
     this.assets.onLibraryLoaded = () => { this.bump("doc"); this.scheduleValidate(); };
     vp.objectNameProvider = (id: number) => this.objectNames[id];
     // A click on an imported 3D model selects all of it (Alt + click one piece).
-    vp.modelGroupOf = (modelName: string, partIndex: number) => this.importedModelOf(modelName, partIndex)?.parts || null;
+    vp.modelGroupOf = (modelName: string, partIndex: number) => this.importedModelOf(modelName, partIndex)?.parts || this.streetPartsOf(modelName, partIndex);
     // The Cameras tab edits shots with the view, zoom included; a ghost preview looks through its camera.
     vp.keepCameraFov = () => this.tab === "cameras" || !!this.ghostView;
     vp.effectNamesProvider = (id: number) => this.assets?.resourceNames(id) || [];
@@ -324,16 +338,15 @@ export class Editor {
       this.painted = null;
     });
     vp.on("geometry-selection", (selection: any) => { this.geometrySelection = selection; this.bump("ui"); });
-    vp.on("move-model-parts", ({ targets, mode, center, translation, rotation, scale }: any) => {
+    vp.on("move-model-parts", async ({ targets, mode, center, translation, rotation, scale, restore }: any) => {
       const node = this.doc.szs && findFile(this.doc.szs, "course_model.brres");
       // The collision under what moved, found where it was before (that of editable primitives
       // follows them by itself): offered to move the same way afterwards.
       let below: number[] = [];
-      try { below = this.collisionBeforeMove(targets); } catch (e) { console.warn("Could not find the collision of the moved parts", e); }
+      try { below = this.collisionBeforeMove(); } catch (e) { console.warn("Could not find the collision of the moved parts", e); }
       const kclBefore = this.doc.kcl;
       try {
         if (!node) throw new Error("This track has no course_model.brres");
-        let data = node.data;
         const byPart = new Map<string, any>();
         for (const target of targets) {
           const key = `${target.modelName}:${target.partIndex}`;
@@ -341,21 +354,9 @@ export class Editor {
           for (const index of target.positionIndices) part.positionIndices.add(index);
           byPart.set(key, part);
         }
-        const allowed = new Map<string, number[]>();
-        for (const target of byPart.values()) allowed.set(target.modelName, [...(allowed.get(target.modelName) || []), target.partIndex]);
-        const written = new Map<string, Set<number>>();
-        for (const target of byPart.values()) {
-          const arrayKey = `${target.modelName}:${target.mesh.userData.modelPart.positionArrayId}`;
-          const seen = written.get(arrayKey) || new Set<number>();
-          const indices = [...target.positionIndices].filter((index: number) => !seen.has(index));
-          if (!indices.length) continue;
-          indices.forEach((index: number) => seen.add(index));
-          written.set(arrayKey, seen);
-          data = mode === "translate"
-            ? translateBRRESPart(data, target.modelName, target.partIndex, translation, indices, allowed.get(target.modelName))
-            : transformBRRESPart(data, target.modelName, target.partIndex, indices, { center, translation, rotation, scale }, allowed.get(target.modelName));
-        }
-        node.data = data;
+        // Usually at once; an animated model imported by an older version first gets a bone to move it by.
+        const moved = this.transformedModelPieces(node.data, [...byPart.values()], mode === "translate" ? { center, translation } : { center, translation, rotation, scale });
+        node.data = moved instanceof Uint8Array ? moved : await this.withBusy("Preparing the animated model…", () => moved);
         const whole = [...byPart.values()].filter((target: any) => {
           const part = target.mesh?.userData?.modelPart;
           return part && new Set(part.positionIndices || []).size <= target.positionIndices.size;
@@ -379,12 +380,7 @@ export class Editor {
       } catch (e: any) {
         console.error("Could not move selected model parts:", e?.message || e);
         if (this.doc.pending) this.doc.cancelEdit();
-        for (const target of targets) {
-          const attr = target.mesh?.geometry?.attributes.position;
-          if (attr) { attr.array.set(target.originalPositions); attr.needsUpdate = true; }
-        }
-        this.viewport.showGeometrySelection();
-        this.viewport.updateGizmo();
+        restore();
         toast.error("Could not move this model part", { description: e.message });
       }
     });
@@ -588,6 +584,7 @@ export class Editor {
     vp.animations = s.animations;
     vp.showLabels = s.showLabels;
     if (vp.effects.enabled !== s.showEffects) { vp.effects.setEnabled(s.showEffects); vp.needsRender = true; }
+    if (vp.showBloom !== s.showBloom) { vp.showBloom = s.showBloom; vp.needsRender = true; }
     if (vp.selectionBox !== s.selectionBox) { vp.selectionBox = s.selectionBox; vp.clearCache(); vp.showGeometrySelection(); }
     if (vp.showAreaVolumes !== s.showAreaVolumes) { vp.showAreaVolumes = s.showAreaVolumes; vp.scheduleRebuild(); }
     if (vp.areaOutlinesThroughWalls !== s.areaOutlinesThroughWalls) { vp.areaOutlinesThroughWalls = s.areaOutlinesThroughWalls; vp.scheduleRebuild(); }
@@ -1074,6 +1071,34 @@ export class Editor {
     d.kclFlagsChanged = false;
   }
 
+  // A track with more animations than the game can play at once (made by hand, or by an earlier version of
+  // the editor): it shows one of several skeletons moving, or never loads. They are joined before saving.
+  // Animations an earlier version wrote wrong are written again, in the objects too.
+  async joinTrackMotion() {
+    if (!hasBackend || !this.doc.szs) return;
+    const done: { node: any; data: Uint8Array }[] = [];
+    let joined = false;
+    try {
+      for (const { node } of listFiles(this.doc.szs)) {
+        if (!isBRRES(node.data)) continue;
+        const limits = /^(course|vrcorn)(_d)?_model\.brres$/i.test(node.name);
+        let model: any;
+        try { model = parseBRRES(node.data); } catch { continue; }
+        const changes = joinedMotion(model, { limits });
+        if (!changes.length) continue;
+        joined ||= changes.some((change) => !change.data);
+        done.push({ node, data: await this.withBusy("Writing the animations for the game…", () => api.changeBRRESResources(node.data, changes)) });
+      }
+    } catch (e: any) { console.error(e); toast.warning("Could not join the track's animations", { description: `The game may show only one of them moving. ${e.message}` }); return; }
+    if (!done.length) return;
+    this.doc.change("Fix animations for the game", () => { for (const { node, data } of done) node.data = data; }, { structural: true });
+    this.doc.emit("model");
+    await this.assets?.setTrack(this.doc.szs);
+    toast.info(joined ? "Animations joined for the game" : "Animations fixed for the game", { description: joined
+      ? "The game plays one animation of bones and one of shapes per track, so those of this track were put together: now all of them move."
+      : "Some were written by an earlier version in a way the game does not read. They were written again.", duration: 9000 });
+  }
+
   // check: false skips the track check shown before saving (automated tests that save on purpose).
   async save(saveAs = false, { check = true }: { check?: boolean } = {}) {
     const d = this.doc;
@@ -1096,6 +1121,7 @@ export class Editor {
       this.editIntro("Fix intro cameras", (k) => { fixed = fixIntroShots(k); });
       toast.info(`${fixed} intro camera${fixed === 1 ? "" : "s"} fixed for the game`, { description: "They were saved so the game plays them as the Cameras tab shows them. Ctrl+Z undoes it.", duration: 9000 });
     }
+    if (kind === "szs") await this.joinTrackMotion();
     // The track check runs first: errors (and warnings, unless turned off) are shown before saving,
     // with their fixes and "Save anyway".
     this.runValidate();
@@ -1888,6 +1914,17 @@ export class Editor {
     return readPrimitiveStore(this.doc.szs ? findFile(this.doc.szs, PRIMITIVE_STORE_PATH)?.data : null);
   }
 
+  // Every polygon of the street-creator road a course-model polygon belongs to: a click takes the
+  // whole road, so that it moves with its collision (Alt: only that polygon).
+  streetPartsOf(modelName: string, partIndex: number): number[] | null {
+    const brres = this.doc.szs && this.assets?.brres(this.doc.szs, "course_model.brres");
+    const model = brres?.models?.find((m: any) => m.name === modelName), part = model?.objects[partIndex];
+    const entry = part ? primitiveOfPart(this.primitiveStore(), modelName, part.name) : null;
+    if (!entry || !isStreet(entry)) return null;
+    const indices = model.objects.flatMap((o: any, i: number) => entry.parts.includes(o.name) ? [i] : []);
+    return indices.length ? indices : null;
+  }
+
   // The editable primitive a course-model polygon belongs to.
   primitiveOfPart(partIndex: number) {
     const brres = this.doc.szs && this.assets?.brres(this.doc.szs, "course_model.brres");
@@ -2005,7 +2042,7 @@ export class Editor {
     const store = this.primitiveStore();
     const plain = pieces.filter((piece: any) => !primitiveOfPart(store, piece.modelName, piece.mesh?.userData?.modelPart?.name));
     const tris = collision && plain.length ? this.collisionOfSelectedModelParts(plain) : [];
-    const data = this.transformedModelPieces(node.data, pieces, move);
+    const data = await this.transformedModelPieces(node.data, pieces, move);
     this.doc.beginEdit();
     node.data = data;
     const whole = [...new Map(pieces.map((piece: any) => [`${piece.modelName}:${piece.partIndex}`, { modelName: piece.modelName, partName: piece.mesh?.userData?.modelPart?.name }])).values()].filter((p) => p.partName);
@@ -2018,50 +2055,41 @@ export class Editor {
     return tris.length;
   }
 
-  // The course collision under the parts a gizmo drag is about to write, found on their shape before
-  // the drag (the 3D view already shows them moved). Not for editable primitives, whose collision
+  // The course collision under the parts a gizmo drag is about to write, found where the file still
+  // has them. Not for editable primitives, whose collision
   // follows them, nor for selections too large to look through quickly.
-  private collisionBeforeMove(targets: any[]) {
+  private collisionBeforeMove() {
     if (!this.doc.kcl?.count || !this.viewport) return [];
     const store = this.primitiveStore();
     const pieces = this.viewport.modelSelections().filter((piece: any) => !primitiveOfPart(store, piece.modelName, piece.mesh?.userData?.modelPart?.name));
     if (!pieces.length || pieces.reduce((sum: number, piece: any) => sum + piece.vertexIndices.length, 0) > 150000) return [];
-    const swapped = targets.map((target: any) => {
-      const attr = target.mesh?.geometry?.attributes.position;
-      if (!attr || !target.originalPositions) return null;
-      const now = attr.array.slice();
-      attr.array.set(target.originalPositions);
-      return { attr, now };
-    });
-    try { return this.collisionOfSelectedModelParts(pieces); }
-    finally { for (const s of swapped) if (s) s.attr.array.set(s.now); }
+    return this.collisionOfSelectedModelParts(pieces);
   }
 
-  // The track model with these pieces moved ({ center, translation, rotation, scale }); a position
-  // shared by several pieces is moved once.
-  private transformedModelPieces(data: Uint8Array, pieces: any[], move: any) {
-    const byPart = new Map<string, any>();
+  // The track model with these pieces moved ({ center, translation, rotation, scale }). A promise only
+  // when a skeleton first needs a bone to be moved by, which the conversion tools add.
+  private transformedModelPieces(data: Uint8Array, pieces: any[], move: any): Uint8Array | Promise<Uint8Array> {
+    const models = new Map<string, Map<number, Set<number>>>();
     for (const piece of pieces) {
-      const key = `${piece.modelName}:${piece.partIndex}`;
-      const part = byPart.get(key) || { modelName: piece.modelName, partIndex: piece.partIndex, arrayId: piece.mesh?.userData?.modelPart?.positionArrayId, indices: new Set<number>() };
-      for (const index of piece.positionIndices) part.indices.add(index);
-      byPart.set(key, part);
+      const parts = models.get(piece.modelName) || new Map<number, Set<number>>(), indices = parts.get(piece.partIndex) || new Set<number>();
+      for (const index of piece.positionIndices) indices.add(index);
+      parts.set(piece.partIndex, indices);
+      models.set(piece.modelName, parts);
     }
-    const allowed = new Map<string, number[]>();
-    for (const part of byPart.values()) allowed.set(part.modelName, [...(allowed.get(part.modelName) || []), part.partIndex]);
-    const written = new Map<string, Set<number>>();
-    for (const part of byPart.values()) {
-      const arrayKey = `${part.modelName}:${part.arrayId}`, seen = written.get(arrayKey) || new Set<number>();
-      const indices = [...part.indices].filter((index: number) => !seen.has(index));
-      if (!indices.length) continue;
-      indices.forEach((index: number) => seen.add(index));
-      written.set(arrayKey, seen);
-      data = transformBRRESPart(data, part.modelName, part.partIndex, indices, move, allowed.get(part.modelName));
-    }
-    return data;
+    const pending = [...models];
+    const step = (): Uint8Array | Promise<Uint8Array> => {
+      while (pending.length) {
+        const [name, parts] = pending[0], result: any = moveModelParts(data, name, parts, move);
+        if (result.parents) return api.addParentBones(data, name, result.parents).then((next: Uint8Array) => { data = next; return step(); });
+        data = result.data;
+        pending.shift();
+      }
+      return data;
+    };
+    return step();
   }
 
-  // The course collision with these triangles moved as transformBRRESPart moves a model.
+  // The course collision with these triangles moved as moveModelParts moves a model.
   private movedCollision(tris: number[], { center, translation = [0, 0, 0], rotation = [0, 0, 0, 1], scale = [1, 1, 1] }: any) {
     const kcl = this.doc.kcl, verts = kcl.verts.slice(), p = new THREE.Vector3();
     const matrix = new THREE.Matrix4().makeTranslation(center[0] + translation[0], center[1] + translation[1], center[2] + translation[2])
@@ -2135,6 +2163,16 @@ export class Editor {
       if (!pairs.length) continue;
       const next = moveTriangles(kcl, pairs, entryCollision(entry));
       kcl = parseKCL(buildKCL(next.verts, next.flags));
+    }
+    // A road's objects (item boxes, lamps' effects…) go with it; weather stays where it is.
+    const m = moveMatrix(move);
+    for (const entry of entries) for (const kept of entry.objects || []) {
+      if (kept.fixed) continue;
+      const object = this.doc.kmp.GOBJ.find((o: any) => o.objectId === kept.objectId && Math.hypot(o.pos[0] - kept.pos[0], o.pos[1] - kept.pos[1], o.pos[2] - kept.pos[2]) < 10);
+      kept.pos = applyMatrix(m, kept.pos);
+      if (!object) continue;
+      object.pos = [...kept.pos];
+      object.rot = [object.rot?.[0] || 0, turnedYaw(m, object.rot?.[1] || 0), object.rot?.[2] || 0];
     }
     this.doc.pending.archiveFiles = [{ path: PRIMITIVE_STORE_PATH, data: findFile(this.doc.szs, PRIMITIVE_STORE_PATH)?.data ?? null }];
     this.writePrimitiveStore(store);
@@ -2642,7 +2680,8 @@ export class Editor {
     const resource = (this.assets?.resourceNames(objectId) as string[] | undefined)?.[0];
     if (!resource || !this.doc.szs) { toast.error("This object type has no model resource"); return false; }
     try {
-      const data: Uint8Array = await this.withBusy("Converting 3D model…", () => api.convertModelBRRES(path, animation, resource));
+      const { data, warnings } = await this.withBusy("Converting 3D model…", () => api.convertModelBRRES(path, animation, resource));
+      if (warnings.length) toast.warning("The model was changed to fit the game", { description: warnings.join("\n"), duration: 15000 });
       if (!parseBRRES(data).models.some((m: any) => m.name === resource)) throw new Error(`The converted model is not named ${resource}`);
       const existing = listFiles(this.doc.szs).find((f: any) => f.path.toLowerCase() === `${resource}.brres`.toLowerCase() || f.path.toLowerCase().endsWith(`/${resource}.brres`.toLowerCase()));
       this.doc.changeArchiveFile(`Model of ${this.objectLabel(objectId)} from ${path.split(/[\\/]/).pop()}`, existing?.path || `${resource}.brres`, data);
@@ -2680,7 +2719,7 @@ export class Editor {
         if (opts.collision?.tris.length) {
           const placed = parseBRRES(next).models.find((m: any) => m.name === prior?.name).objects[partIndex];
           const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-          for (let i = 0; i < placed.positions.length; i++) { const a = i % 3; lo[a] = Math.min(lo[a], placed.positions[i]); hi[a] = Math.max(hi[a], placed.positions[i]); }
+          for (let i = 0; i < placed.posed.length; i++) { const a = i % 3; lo[a] = Math.min(lo[a], placed.posed[i]); hi[a] = Math.max(hi[a], placed.posed[i]); }
           const { box, tris, verts, flags } = opts.collision;
           const delta = [0, 1, 2].map((a) => (lo[a] + hi[a]) / 2 - (box.min[a] + box.max[a]) / 2);
           const old = this.doc.kcl, oldCount = old?.count || 0;
@@ -2927,21 +2966,21 @@ export class Editor {
     const node = this.doc.szs && findFile(this.doc.szs, "course_model.brres");
     if (!node) return toast.error("Open a track with course_model.brres first");
     const picked = { path };
-    // Files that can hold animations: let the user choose one when there are several.
+    // Files that can hold animations: shown playing, to choose one or none.
     let animation = "";
-    if (/\.(fbx|gltf|glb|dae)$/i.test(path)) {
+    if (/\.(fbx|gltf|glb|dae|blend)$/i.test(path)) {
       let list: { name: string; frames: number; objects: number }[] = [];
       try { list = await this.withBusy("Reading animations…", () => api.modelAnimations(path)); }
       catch (e: any) { console.warn("Could not list the animations", e); }
-      if (list.length > 1) {
-        const chosen = await dialogs.open<string>("animationChoice", { file: path.split(/[\\/]/).pop(), animations: list });
+      if (list.length) {
+        const chosen = await dialogs.open<string>("animationChoice", { file: path.split(/[\\/]/).pop(), animations: list, source: { path } });
         if (chosen === null) return;
         animation = chosen;
-      } else if (list.length === 1) animation = list[0].name;
+      }
     }
     if (point === undefined) point = await this.pickPoint(`Click on the track where ${path.split(/[\\/]/).pop()} goes · Esc for the centre of the view`);
     try {
-      let importedAnimation: any = null, warnings: string[] = [], newParts: number[] = [];
+      let importedAnimation: any = null, importedShapes = false, warnings: string[] = [], newParts: number[] = [];
       const fileName = path.split(/[\\/]/).pop() || "model";
       await this.withBusy("Importing 3D model…", async () => {
         const before = parseBRRES(node.data);
@@ -2950,14 +2989,24 @@ export class Editor {
         let next = imported.data;
         warnings = imported.warnings;
         const parsed = parseBRRES(next);
-        importedAnimation = [...parsed.chr.values()].find((animation: any) => !before.chr.has(animation.name));
+        // The animations of a track are kept as one: the new one is that of the bones that came with the model.
+        const moving = new Set([...before.chr.values()].flatMap((animation: any) => [...animation.bones.keys()]));
+        importedAnimation = [...parsed.chr.values()].find((animation: any) => [...animation.bones.keys()].some((bone) => !moving.has(bone)));
+        const shapesOf = (file: any) => [...file.shp.values()].reduce((sum: number, animation: any) => sum + animation.entries.size, 0);
+        importedShapes = shapesOf(parsed) > shapesOf(before);
         const model = parsed.models.find((m: any) => m.name === "course") || parsed.models[0];
         const prior = before.models.find((m: any) => m.name === model.name);
         const oldNames = new Set(prior?.objects.map((o: any) => o.name));
         newParts = model.objects.flatMap((o: any, i: number) => oldNames.has(o.name) ? [] : [i]);
         if (!newParts.length) throw new Error("The imported model object was not found");
-        // Static models rest on the chosen point; animated ones keep the placement of their bones.
-        if (point && !importedAnimation) next = this.restPartOnPoint(next, model.name, newParts, point);
+        // The whole of it, as its animation shows it, stands on the chosen point.
+        if (!importedAnimation && !importedShapes) { if (point) next = this.restPartOnPoint(next, model.name, newParts, point); }
+        else {
+          const box = partsBounds(model, newParts)!;
+          const stand = [(box.min[0] + box.max[0]) / 2, box.min[1], (box.min[2] + box.max[2]) / 2];
+          const placed: any = moveModelParts(next, model.name, wholeParts(model, newParts), { center: stand, translation: target.map((v: number, i: number) => v - stand[i]) });
+          next = placed.data || next;
+        }
         this.viewport?.selectGeometry(null);
         // Its polygons (one per material) are remembered as one model: a click selects them together.
         const store = addImport(this.importStore(), model.name, fileName, newParts.map((i: number) => model.objects[i].name));
@@ -2969,9 +3018,9 @@ export class Editor {
         this.bump("doc");
       });
       // Its size, which a model made elsewhere seldom has right: a track drawn in metres is a hundred
-      // times too small for the game. Not for animated models: their bones would not follow.
+      // times too small for the game.
       const vp = this.viewport, selection = vp?.geometrySelection;
-      if (!importedAnimation && selection?.type === "model" && this.settings.askModelScale !== false) {
+      if (selection?.type === "model" && this.settings.askModelScale !== false) {
         const size = vp.geometryBox(selection).getSize(new THREE.Vector3()).toArray();
         const answer = await dialogs.open<{ factor: number; dontAsk: boolean }>("modelScale", { name: fileName, size });
         if (answer?.dontAsk) this.setSetting("askModelScale", false);
@@ -2984,10 +3033,11 @@ export class Editor {
       }
       toast.success(importedAnimation ? "Animated 3D model imported" : "3D model imported", {
         description: importedAnimation
-          ? `${importedAnimation.frames} animation frames are playing in the 3D view. Save the SZS to store the CHR0 for Mario Kart Wii.`
+          ? "It is playing in the 3D view. Save the SZS to see it in the game."
+          : importedShapes ? "Its shape animation plays in the game; the 3D view shows its first frame. Save the SZS to keep it."
           : "It is selected as a whole: Alt + click selects one piece of it. Move, rotate or scale it (the Inspector has its size), then add its collision with Generate collision… and save the SZS.",
       });
-      if (warnings.length) toast.warning("Some textures were not imported", { description: warnings.join("\n"), duration: 15000 });
+      if (warnings.length) toast.warning("The model was changed to fit the game", { description: warnings.join("\n"), duration: 15000 });
     } catch (e: any) { toast.error("Could not import 3D model", { description: e.message }); }
   }
 
@@ -3102,7 +3152,7 @@ export class Editor {
     const found = new Set<number>();
     for (const piece of selected || part.pieces || [part]) {
       if (!piece.mesh?.parent) continue;
-      const tris = modelCollisionTriangles(piece.mesh, { vertexIndices: piece.vertexIndices });
+      const tris = pieceTriangles(piece);
       if (!tris.length) continue;
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       for (const tri of tris) for (const p of tri) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a]); hi[a] = Math.max(hi[a], p[a]); }
@@ -3146,7 +3196,7 @@ export class Editor {
     let label = "", skipped = 0, objects = 0;
     if (part?.mesh?.parent) {
       for (const piece of part.pieces || [part]) {
-        if (piece.mesh?.parent) sources.push({ tris: modelCollisionTriangles(piece.mesh, { vertexIndices: piece.vertexIndices }), transform: null });
+        if (piece.mesh?.parent) sources.push({ tris: pieceTriangles(piece), transform: null });
       }
       label = sources.length === 1 ? part.name : `${sources.length} track model parts`;
     } else {
@@ -3645,6 +3695,7 @@ export class Editor {
         return dialogs.open("gameText", { search: trackLabel(file) !== file ? trackLabel(file) : "" });
       }
       case "help": return dialogs.open("help", { tab: "start" });
+      case "shortcuts": return dialogs.open("help", { tab: "keys" });
       case "workspace": return dialogs.open("workspace", {});
       case "audio": return dialogs.open("audio", {});
       case "riivolution": return dialogs.open("riivolution", {});
@@ -3666,6 +3717,7 @@ export class Editor {
       case "trackAnimations": return this.editTrackAnimations();
       case "trackScene": return this.editTrackScene();
       case "sculpt": return this.doc.szs ? dialogs.open("sculpt", {}) : toast.warning("Open a track archive (.szs) to sculpt its model.");
+      case "addStreet": return this.addStreet();
       case "primitive": return this.doc.szs ? dialogs.open("primitive", {}) : toast.warning("Open a track archive (.szs) to add a primitive model.");
       case "versions": return this.doc.filePath && hasBackend ? dialogs.open("versions", {}) : toast.warning("Save the track first", { description: "Versions are kept each time a track file is saved." });
       case "fog": return this.doc.szs ? dialogs.open("fog", {}) : toast.warning("Open a track archive (.szs) to edit its fog.");
@@ -3722,6 +3774,131 @@ export class Editor {
         console.error(e);
         dialogs.alert({ title: "Track generation failed", description: e.message });
         return false;
+      }
+    });
+  }
+
+  // The street creator: a road (or a ring) shaped like a new track's, in its own space, then put on
+  // the track where the person clicks, turned along the view. It joins the track's model, collision
+  // and objects in one step, and stays a road: it can be moved like a model piece (its collision and
+  // objects follow) and changed again with editStreet. No start line, checkpoints or routes of its own.
+  async addStreet() {
+    const d = this.doc, node = d.szs && findFile(d.szs, "course_model.brres");
+    if (!node) return toast.warning("Open a track with course_model.brres to add a road to it.");
+    if (!hasBackend) return toast.warning("Adding a road needs the desktop app", { description: "Its model is built with the included model converter." });
+    const res: any = await dialogs.open("street", {});
+    if (!res) return;
+    const point = await this.pickPoint("Click on the track where the road goes (its middle) · Esc for the centre of the view");
+    const vp = this.viewport, target = point || vp?.viewCenterPoint() || [0, 0, 0];
+    const view = vp ? [vp.controls.target.x - vp.camera.position.x, vp.controls.target.z - vp.camera.position.z] : [0, 1];
+    // Along the view, in steps of 15°, so that roads put one after the other line up.
+    const step = Math.PI / 12, angle = Math.round(Math.atan2(view[0], view[1]) / step) * step;
+    const xs = res.points.map((p: any) => p.x), zs = res.points.map((p: any) => p.z);
+    const anchor = [(Math.min(...xs) + Math.max(...xs)) / 2, 0, (Math.min(...zs) + Math.max(...zs)) / 2];
+    const matrix = streetMatrix(target, Math.hypot(view[0], view[1]) > 1 ? [Math.sin(angle), Math.cos(angle)] : [0, 1], anchor);
+    await this.buildStreet(null, res.points, res.params, matrix);
+  }
+
+  // Opens a road of the street creator again; Apply builds it again where it stands now.
+  async editStreet(id: number) {
+    const entry = this.primitiveStore().primitives.find((p: any) => p.id === id);
+    if (!entry || !isStreet(entry)) return toast.error("This road is no longer in the track");
+    const res: any = await dialogs.open("street", { initial: { points: entry.spec.points, params: entry.spec.params } });
+    if (res) await this.buildStreet(id, res.points, res.params, entry.matrix);
+  }
+
+  // Takes a road of the street creator out of the track: its polygons, collision and objects.
+  removeStreet(id: number) {
+    const d = this.doc, node = d.szs && findFile(d.szs, "course_model.brres");
+    const store = this.primitiveStore(), entry = store.primitives.find((p: any) => p.id === id);
+    if (!node || !entry) return toast.error("This road is no longer in the track");
+    let data: Uint8Array = node.data;
+    for (const part of entry.parts) { try { data = clearBRRESPolygon(data, entry.model, part); } catch { /* deleted since */ } }
+    const old = matchTriangles(d.kcl, entryCollision(entry));
+    const collision = old.length ? editTriangles(d.kcl, old, [], 0) : null;
+    const kcl = collision && parseKCL(buildKCL(collision.verts, collision.flags));
+    const gobjs = d.kmp.GOBJ.filter((o: any) => !(entry.objects || []).some((k: any) => k.objectId === o.objectId && Math.hypot(o.pos[0] - k.pos[0], o.pos[1] - k.pos[1], o.pos[2] - k.pos[2]) < 10));
+    store.primitives = store.primitives.filter((p: any) => p !== entry);
+    this.viewport?.selectGeometry(null);
+    d.change(`Remove ${primitiveName(entry)}`, () => {
+      node.data = data;
+      if (kcl) d.setKCL(kcl, true);
+      d.kmp.GOBJ = gobjs;
+      this.writePrimitiveStore(store);
+    }, { structural: true, archivePaths: [PRIMITIVE_STORE_PATH] });
+    d.emit("model");
+    void this.assets?.setTrack(d.szs);
+    this.bump("doc");
+    toast.success(`${primitiveName(entry)} removed`, { description: `${old.length.toLocaleString()} collision triangles went with it. Ctrl+Z brings it back.` });
+  }
+
+  // Builds a road at `matrix` (its own space to the track) and puts it in the track in one Undo step,
+  // in place of road `id` when it is given.
+  private async buildStreet(id: number | null, points: any[], rawParams: any, matrix: number[]) {
+    const d = this.doc, node = d.szs && findFile(d.szs, "course_model.brres");
+    if (!node) return;
+    const { groundAt: _drop, ...params } = { ...rawParams, street: true };
+    await this.withBusy(id ? "Changing the road…" : "Building the road…", async () => {
+      try {
+        const store = this.primitiveStore(), entry = id ? store.primitives.find((p: any) => p.id === id) : null;
+        if (id && !entry) throw new Error("This road is no longer in the track");
+        // What the road it replaces put in the track: its polygons, collision and objects.
+        let data: Uint8Array = node.data;
+        if (entry) for (const part of entry.parts) { try { data = clearBRRESPolygon(data, entry.model, part); } catch { /* deleted since */ } }
+        const oldTris = entry ? matchTriangles(d.kcl, entryCollision(entry)) : [];
+        const gobjs = d.kmp.GOBJ.filter((o: any) => !(entry?.objects || []).some((k: any) => k.objectId === o.objectId && Math.hypot(o.pos[0] - k.pos[0], o.pos[1] - k.pos[1], o.pos[2] - k.pos[2]) < 10));
+        // The ground under the road (its pillars), without the road it replaces.
+        const without = oldTris.length ? editTriangles(d.kcl, oldTris, [], 0) : null;
+        const heights = without ? new HeightMap({ verts: without.verts, flags: without.flags, count: without.flags.length }) : d.heights;
+        const record: (number | null)[] = [];
+        const out = buildStreet(points, params, (x: number, z: number, top: number) => {
+          const p = applyMatrix(matrix, [x, top, z]), g = heights?.groundBelow(p[0], p[2], p[1], 0);
+          return g === null || g === undefined ? null : top - (p[1] - g) / (matrix[5] || 1);
+        }, record);
+        const place = (v: number[]) => [...applyMatrix(matrix, v.slice(0, 3)), ...applyMatrix(matrix, v.slice(3, 6)), ...applyMatrix(matrix, v.slice(6, 9))];
+        const tris: number[][] = [];
+        for (let t = 0; t < out.flags.length; t++) tris.push(place(Array.from(out.verts.subarray(t * 9, t * 9 + 9))));
+        const collision = editTriangles(d.kcl, oldTris, tris, out.flags);
+        if (collision.flags.length > KCL_MAX_TRIANGLES) throw new Error(`The collision would have ${collision.flags.length.toLocaleString()} triangles, more than the ${KCL_MAX_TRIANGLES.toLocaleString()} the editor can save. Make the road shorter or simpler.`);
+        const kcl = parseKCL(buildKCL(collision.verts, collision.flags));
+        // Objects along the road go with it; weather stays in the middle of the track, once.
+        const added = out.kmp.GOBJ.filter((o: any) => !STREET_FIXED_OBJECTS.has(o.objectId) || !gobjs.some((g: any) => g.objectId === o.objectId))
+          .map((o: any) => STREET_FIXED_OBJECTS.has(o.objectId) ? o : { ...o, pos: applyMatrix(matrix, o.pos), rot: [o.rot?.[0] || 0, turnedYaw(matrix, o.rot?.[1] || 0), o.rot?.[2] || 0] });
+        this.busy = "Adding the road to the track model…"; this.bump("ui");
+        const model = await api.generatedStreet(data, { ...out.model, tris: out.model.tris.map((tri: any) => ({ ...tri, v: place(tri.v) })) });
+        const before = parseBRRES(data), after = parseBRRES(model.data);
+        const course = after.models.find((m: any) => m.name === "course") || after.models[0];
+        const oldNames = new Set((before.models.find((m: any) => m.name === course.name)?.objects || []).map((o: any) => o.name));
+        const parts: string[] = course.objects.filter((o: any) => !oldNames.has(o.name)).map((o: any) => o.name);
+        if (!parts.length) throw new Error("The road was not found in the track model after adding it");
+        // The files its objects need (effects, item boxes), from the game's tracks.
+        const wanted = [...new Set<string>(added.flatMap((o: any) => OBJECT_FILES[o.objectId] || []))].filter((p) => !findFile(d.szs, p));
+        const copies = newSzsTree();
+        if (wanted.length) await addObjectFiles({ kmp: { GOBJ: added } }, copies, this.workspace() ? this.workspacePath("Race", "Course") : "", (text) => { this.busy = text; this.bump("ui"); });
+        const files = wanted.flatMap((path) => { const found = findFile(copies, path); return found ? [{ path, data: found.data }] : []; });
+        const record2 = { model: course.name, parts, spec: { shape: "street", points: points.map((p: any) => ({ ...p })), params, ground: record }, color: "", collision: 0, matrix,
+          objects: added.map((o: any) => ({ objectId: o.objectId, pos: [...o.pos], ...(STREET_FIXED_OBJECTS.has(o.objectId) ? { fixed: true } : {}) })) };
+        const saved = entry ? Object.assign(entry, record2) : { id: nextPrimitiveId(store), ...record2 };
+        if (!entry) store.primitives.push(saved);
+        this.viewport?.selectGeometry(null);
+        d.change(entry ? `Edit ${primitiveName(saved)}` : "Add road", () => {
+          node.data = model.data;
+          d.setKCL(kcl, true);
+          for (const f of files) setFilePath(d.szs, f.path, f.data);
+          d.kmp.GOBJ = [...gobjs, ...added];
+          this.writePrimitiveStore(store);
+        }, { structural: true, archivePaths: [...files.map((f) => f.path), PRIMITIVE_STORE_PATH] });
+        if (!entry) streetDraft.forget();
+        d.emit("model");
+        await this.assets?.setTrack(d.szs);
+        const indices = parts.map((name) => course.objects.findIndex((o: any) => o.name === name)).filter((i) => i >= 0);
+        if (indices.length) this.viewport?.selectModelParts(indices);
+        this.bump("doc");
+        const extras = [added.some((o: any) => o.objectId === 0x65) && "item boxes", out.lamps && `${out.lamps} street lamps`, params.weather && params.weather !== "none" && "weather"].filter(Boolean);
+        toast.success(entry ? `${primitiveName(saved)} changed` : "Road added", { description: `${out.flags.length.toLocaleString()} collision triangles${extras.length ? `, ${extras.join(", ")}` : ""}. Move or turn it with the toolbar: its collision and objects follow. Edit this road… in the Inspector changes it. Ctrl+Z takes it back.${model.warnings?.length ? ` ${model.warnings[0]}` : ""}` });
+      } catch (e: any) {
+        console.error(e);
+        dialogs.alert({ title: id ? "Could not change the road" : "Could not add the road", description: e.message });
       }
     });
   }
@@ -4401,6 +4578,7 @@ export class Editor {
       if (ctrl && key === "o") this.cmd("open");
       else if (ctrl && key === "n") this.cmd("newTrack");
       else if (ctrl && key === ",") this.cmd("settingsDialog");
+      else if (ctrl && key === "/") this.cmd("shortcuts");
       else if (key === "f1") this.cmd("help");
       else return;
       e.preventDefault();
@@ -4435,6 +4613,7 @@ export class Editor {
     else if (ctrl && k === "v") this.cmd("paste");
     else if (ctrl && k === "a") this.cmd("selectAll");
     else if (ctrl && k === ",") this.cmd("settingsDialog");
+    else if (ctrl && k === "/") this.cmd("shortcuts");
     else if (ctrl && (e.key === "PageUp" || e.key === "PageDown")) { e.preventDefault(); this.adjacentTrack(e.key === "PageUp" ? -1 : 1); }
     else if (ctrl) handled = false;
     else if (this.tab === "cameras" && !this.map2D && !e.altKey && this.handleIntroKey(e)) return;

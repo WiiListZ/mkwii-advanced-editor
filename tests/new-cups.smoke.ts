@@ -34,7 +34,7 @@ try {
     worker.onmessage = (e) => e.data?.type === "ready" && done(e.data.port);
     worker.postMessage({ type: "start", token: "new-cups", settingsDir: temp });
   });
-  browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true });
+  browser = await puppeteer.launch({ executablePath: process.env.MKWII_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true });
   for (const backup of [true, false]) {
     const page = await browser.newPage();
     await page.setViewport({ width: 1500, height: 940 });

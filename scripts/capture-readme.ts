@@ -22,6 +22,7 @@ const browser = await puppeteer.launch({
   executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   headless: true,
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--window-size=1600,950"],
+  protocolTimeout: 600000,
 });
 const page = await browser.newPage();
 await page.setViewport({ width: 1600, height: 950, deviceScaleFactor: 1 });
@@ -49,7 +50,7 @@ const frame = async (name: string) => {
   await element.screenshot({ path: join(frames, name) });
 };
 try {
-  await page.goto(`http://127.0.0.1:${port}/?t=readme`, { waitUntil: "networkidle0" });
+  await page.goto(`http://127.0.0.1:${port}/?t=readme`, { waitUntil: "networkidle0", timeout: 180000 });
   await page.waitForFunction(() => !!(window as any).app?.viewport);
   await page.waitForFunction(() => document.body.innerText.includes("music streams"), { timeout: 30000 });
   await shot("welcome.png");
@@ -158,7 +159,7 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes("Overlay PNG ·"), { timeout: 30000 });
   await shot("texture-overlay.png");
   // Close the painter and discard the overlay (Escape alone keeps it open while it has unsaved strokes).
-  await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === "Done")?.click());
+  await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === "Done" || ((b.getAttribute("aria-label") === "Close" || b.textContent?.trim() === "Close") && !!b.closest('[role="dialog"]')?.querySelector("[data-texture-painter]")))?.click());
   await pause(500);
   await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button, [role="dialog"] button')].find((b) => /^(Discard|Close without)/.test(b.textContent?.trim() || ""))?.click());
   await page.waitForFunction(() => !document.querySelector("[data-texture-painter]"), { timeout: 10000 });
