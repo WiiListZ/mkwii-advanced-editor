@@ -3,6 +3,7 @@
 // The native SetCursorPos is simulated by moving the mouse where the editor asked.
 // Usage: bun run tests/mouse-look.smoke.ts
 import puppeteer from 'puppeteer-core';
+import { answerGeneratorFiles } from './generator-files-answer';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,6 +36,7 @@ try {
   // A generated track, as in ui.smoke.ts.
   await page.evaluate(() => { (window as any).app.cmd('newTrack', true); }); // in this window
   await wait(500);
+  await answerGeneratorFiles(page);
   await clickButton('Generate track');
   // Building the model, sky and minimap takes a while: wait for the result, not for a fixed time.
   await page.waitForFunction(() => [...document.querySelectorAll('[role=dialog] button, [role=alertdialog] button')].some((b) => b.textContent?.includes('Start editing')), { timeout: 180000 });

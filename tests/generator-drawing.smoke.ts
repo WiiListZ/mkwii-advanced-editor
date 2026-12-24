@@ -1,5 +1,6 @@
 // Native freehand fidelity, actual map dimensions, view size and Undo/Redo.
 import puppeteer from 'puppeteer-core';
+import { answerGeneratorFiles } from './generator-files-answer';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -100,6 +101,7 @@ try {
   await page.evaluate(() => { ([...document.querySelectorAll('[role="option"]')].find(e => e.textContent === 'Point 15') as HTMLElement).click(); });
   await enter('Selected curve radius', '1000');
   check(await value('Selected curve radius') === 1000, 'a hand-drawn bend can be rounded before exporting');
+  await answerGeneratorFiles(page);
   await page.evaluate(() => { ([...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === 'Generate track') as HTMLElement).click(); });
   let editor: any;
   for (let i = 0; ; i++) {

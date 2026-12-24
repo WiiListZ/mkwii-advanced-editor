@@ -1,6 +1,6 @@
 import { NumberField } from "../number-field";
 import * as React from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, CircleAlert, CircleCheck, Crosshair, Expand, Flag, Info, FlipHorizontal2, Maximize, MousePointer2, Package, PenLine, Redo2, RotateCcw, RotateCw, Route, Shrink, Sparkles, Trash2, TriangleAlert, Undo2, ZoomIn, ZoomOut, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, CircleAlert, CircleCheck, Crosshair, Expand, Flag, Info, FlipHorizontal2, Maximize, MousePointer2, MoveUpRight, Package, PenLine, Redo2, RotateCcw, RotateCw, Route, Shrink, Sparkles, Trash2, TriangleAlert, Undo2, ZoomIn, ZoomOut, Zap } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { smoothLayout, rotateLayout, mirrorLayout, subdivideLayout } from "../../../js/editor/layout-points.js";
-import { PRESETS, TEMPLATES, CENTRE_LINES, DEFAULT_PARAMS, DEFAULT_SLOPE, MIN_SLOPE, MAX_POINT_SLOPE, MAX_BANK, SURFACE_ZONES, WEATHER, generateTrack, generatedTrackIssues, trackSamples, layoutIssues, pointsFromStroke, reverseLayout, reversePlacements, roadFrames, scaleLayout } from "../../../js/editor/trackgen.js";
+import { PRESETS, TEMPLATES, CENTRE_LINES, DEFAULT_PARAMS, DEFAULT_SLOPE, MIN_SLOPE, MAX_POINT_SLOPE, MAX_BANK, RAMP_HEIGHTS, SURFACE_ZONES, WEATHER, generateTrack, generatedTrackIssues, jumpZone, trackSamples, layoutIssues, pointsFromStroke, reverseLayout, reversePlacements, roadFrames, scaleLayout } from "../../../js/editor/trackgen.js";
 import { trackDraft, streetDraft } from "../track-draft";
 import { layoutBounds, moveStartToFit, resizeLayout, nearestLayoutSegment, startInShortcut, startLayoutAt } from "../../../js/editor/layout-points.js";
 import { curveCorner, cornerArc } from "../../../js/editor/curve-radius.js";
@@ -28,13 +28,13 @@ const MIN_HEIGHT = -3000, MAX_HEIGHT = 8000;
 const MIN_VIEW_WIDTH = 2000, MAX_VIEW_WIDTH = 500000;
 const clampHeight = (y: number) => Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, y));
 type P = { x: number; y: number; z: number; w: number; radius?: number; slope?: number; bank?: number };
-type Mode = "edit" | "draw" | "boost" | "height" | "items" | "shortcut" | "zone";
+type Mode = "edit" | "draw" | "boost" | "height" | "items" | "shortcut" | "zone" | "jump";
 type LayoutSnapshot = { points: P[]; roadWidth: number; autoBridges: boolean; boostPositions?: number[]; boostPads: number; boostLength: number; itemBoxPositions?: { t: number; offset: number }[]; itemRows: number; shortcuts?: any[]; zones?: any[]; open?: boolean };
 // A road already on the track, opened again to change it (street creator).
 export type StreetInitial = { points: P[]; params: any };
-const ZONE_COLORS: Record<string, string> = { ice: "#7dd3fc", dirt: "#b7791f", sand: "#e3c587", mud: "#6b4f2e", ramp: "#f97316", lava: "#ef4444", tunnel: "#a1a1aa" };
+const ZONE_COLORS: Record<string, string> = { ice: "#7dd3fc", dirt: "#b7791f", sand: "#e3c587", mud: "#6b4f2e", ramp: "#f97316", trick: "#a3e635", gap: "#f0abfc", lava: "#ef4444", tunnel: "#a1a1aa" };
 // Road surfaces drawn on the 2D map.
-const MAP_ROLES = ["road", "offroad", "startline", "boost", "curb", "ice", "dirtroad", "sandroad", "mud", "lava"];
+const MAP_ROLES = ["road", "offroad", "startline", "boost", "curb", "ramp", "rampside", "ice", "dirtroad", "sandroad", "mud", "lava"];
 const STREET_DEFAULTS = { open: true, roadWidth: 2800, offroadWidth: 400, boostPads: 0, itemRows: 0, walls: true, wallHeight: 500, scenery: "none", shortcuts: [] };
 // Ready-made roads for the street creator. A road is shaped on its own and placed on the track afterwards.
 const STREET_PRESETS: Record<string, { help: string; open: boolean; shape: (s: number) => [number, number][] }> = {
@@ -59,7 +59,7 @@ const TEMPLATE_SHORT: Record<string, string> = {
   "Snow valley": "Snow, barriers, pines",
   "Castle crossing": "Stone, crosses itself on a bridge",
 };
-const TOOL_NAMES: Record<Mode, string> = { edit: "Edit points", height: "Height", draw: "Draw by hand", boost: "Boost panels", items: "Item boxes", shortcut: "Shortcut", zone: "Surface zone" };
+const TOOL_NAMES: Record<Mode, string> = { edit: "Edit points", height: "Height", draw: "Draw by hand", boost: "Boost panels", items: "Item boxes", shortcut: "Shortcut", zone: "Surface zone", jump: "Jumps" };
 const TRACK_STEPS = [{ value: "layout", label: "Shape" }, { value: "road", label: "Road" }, { value: "textures", label: "Textures" }, { value: "effects", label: "Effects" }, { value: "race", label: "Race" }];
 const STREET_STEPS = [{ value: "layout", label: "Shape" }, { value: "road", label: "Road" }, { value: "textures", label: "Textures" }, { value: "effects", label: "Effects" }, { value: "race", label: "Items" }];
 // What was placed for one shape (panels, boxes and shortcuts) means nothing on another one.
@@ -93,15 +93,17 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
   const [selected, setSelected] = React.useState(0);
   const [hover, setHover] = React.useState<{ point: number } | { segment: number; x: number; z: number } | null>(null);
   const [mode, setMode] = React.useState<Mode>("edit");
+  const [jumpKind, setJumpKind] = React.useState<"gap" | "trick">("gap");
   const [preview3D, setPreview3D] = React.useState(false);
   const [keepProportions, setKeepProportions] = React.useState(true);
   const [drawError, setDrawError] = React.useState("");
   const [showAdjustments, setShowAdjustments] = React.useState(false);
   const fit3D = React.useRef<(() => void) | null>(null);
   // Each tool opens the step that holds its settings.
-  const chooseTool = (next: Mode) => { shortcutDraft.current = null; setMode(next); setPreview3D(false); if (next === "shortcut" || next === "items") setTab("race"); else if (next === "boost") setTab("road"); };
+  const chooseTool = (next: Mode) => { shortcutDraft.current = null; setMode(next); setPreview3D(false); if (next === "shortcut" || next === "items") setTab("race"); else if (next === "boost") setTab("road"); else if (next === "jump") setTab("effects"); };
   const [keepSzs, setKeepSzs] = React.useState(false);
   const [tab, setTab] = React.useState(() => draft.get()?.tab || "layout");
+  const [textureFocus, setTextureFocus] = React.useState<string | null>(null);
   // Kept when the window closes, for the next time it opens.
   const latest = React.useRef({ params, tab });
   latest.current = { params, tab };
@@ -194,7 +196,9 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
       ctx.stroke();
       ctx.setLineDash([]);
       // The surface zones along the road, while they are being chosen.
-      if (tab === "effects" || mode === "zone") for (const zone of params.zones || []) {
+      // Gaps and trick ramps show all the time: they change the shape of the road.
+      for (const zone of params.zones || []) {
+        if (!(tab === "effects" || mode === "zone" || mode === "jump" || zone.kind === "gap" || zone.kind === "trick")) continue;
         const from = Math.max(0, Math.min(1, zone.from)), to = Math.max(0, Math.min(1, zone.to)), last = open ? n - 1 : n;
         const a = Math.round(from * last), span = to >= from ? Math.round(to * last) - a : Math.round((1 - from + to) * last);
         ctx.strokeStyle = (ZONE_COLORS[zone.kind] || "#fff") + "aa"; ctx.lineWidth = Math.max(6, params.roadWidth * v.scale * .55); ctx.lineCap = "butt";
@@ -299,13 +303,16 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
       ctx.stroke();
       const [lx, ly] = toScreen(s[s.length - 1].x, s[s.length - 1].z);
       const [fx, fy] = toScreen(s[0].x, s[0].z);
-      ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = "#9ca3af"; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(fx, fy); ctx.stroke(); ctx.restore();
+      // A loop closes back to its start; an open road just ends where the stroke ends.
+      if (!open) {
+        ctx.save(); ctx.setLineDash([5, 5]); ctx.strokeStyle = "#9ca3af"; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(fx, fy); ctx.stroke(); ctx.restore();
+      }
       ctx.fillStyle = "#ff4d6d"; ctx.beginPath(); ctx.arc(fx, fy, 6, 0, Math.PI * 2); ctx.fill();
     } else if (mode === "draw") {
       ctx.fillStyle = "#9ca3af"; ctx.font = "13px Inter, system-ui"; ctx.textAlign = "center";
-      ctx.fillText("Hold the left button and draw the track in one stroke.", W / 2, H / 2 - 8);
-      ctx.fillText("Where you start is the finish line; the end joins the start by itself.", W / 2, H / 2 + 12);
+      ctx.fillText(`Hold the left button and draw the ${street ? "road" : "track"} in one stroke.`, W / 2, H / 2 - 8);
+      ctx.fillText(street ? (open ? "Where you start is end A, where you let go is end B." : "The end joins the start by itself, as a ring.") : "Where you start is the finish line; the end joins the start by itself.", W / 2, H / 2 + 12);
       ctx.textAlign = "start";
     }
   }, [params, selected, hover, mode, spline, issues, previewTrack, texturePreview.textures, showAdjustments, tab]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -344,6 +351,17 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
     return () => { layoutPreview.current?.dispose(); layoutPreview.current = null; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => { draw(); drawProfile(); });
+  // Drawn by hand, a bend can be as tight as the hand makes it, and a bend tighter than the road
+  // allows is widened away from the line. A road of the street creator starts short, and its
+  // drawing would open far too close: zoomed out to at least 25 road widths across, a bend the
+  // road can take is a few centimetres on screen. (A new track opens wide enough already.)
+  React.useEffect(() => {
+    if (mode !== "draw" || !street) return;
+    const least = Math.min(MAX_VIEW_WIDTH, params.roadWidth * 25);
+    if (W / view.current.scale >= least) return;
+    view.current.scale = W / least;
+    repaint();
+  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
   // The wheel zooms the drawing and must not also scroll the column it sits in. React listens to
   // the wheel passively, where the scroll cannot be stopped.
   React.useEffect(() => {
@@ -448,6 +466,23 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
       zones.push({ from: t, to: t, kind: zoneDraft.current });
       setParam("zones", zones);
       drag.current = { zone: zones.length - 1, from: t, zones }; return;
+    }
+    if (mode === "jump") {
+      // A click puts a short gap or trick ramp there; right-click takes one away.
+      const t = boostAt(sx, sy), zones = [...(params.zones || [])];
+      if (t === null) return;
+      const inside = (z: any) => z.from <= z.to ? t >= z.from && t <= z.to : t >= z.from || t <= z.to;
+      if (e.button === 2) {
+        const hit = zones.findIndex((z: any) => (z.kind === "gap" || z.kind === "trick") && inside(z));
+        if (hit >= 0) { remember(); zones.splice(hit, 1); setParam("zones", zones); }
+        return;
+      }
+      if (e.button !== 0) return;
+      if (!spline?.samples?.length) return;
+      remember();
+      zones.push({ ...jumpZone(t, spline.samples.length, spline.length, !open), kind: jumpKind });
+      setParam("zones", zones);
+      return;
     }
     if (mode === "items") {
       const boxes = previewTrack?.itemBoxes || [], existing = boxes.findIndex((box: any) => { const [x, y] = toScreen(box.pos[0], box.pos[2]); return Math.hypot(x - sx, y - sy) < 12; });
@@ -637,11 +672,13 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
       if (e.type === "pointercancel") { stroke.current = null; setMode("edit"); repaint(); return; }
       collectStroke(e);
       let made;
-      try { made = pointsFromStroke(stroke.current, { tolerance: 3 / view.current.scale }); }
+      // A road added to a track keeps at most 120 points, as when they are added one by one.
+      try { made = pointsFromStroke(stroke.current, { tolerance: 3 / view.current.scale, open, ...(street ? { maxPoints: 120 } : {}) }); }
       catch { made = null; }
       stroke.current = null;
-      if (made) { remember(); pts.current = made; setParams((p: any) => ({ ...p, ...NEW_SHAPE })); setSelected(0); setMode("edit"); setDrawError(""); redraw(); }
-      else { setDrawError("Draw a longer loop with fewer tiny zigzags. The previous layout is kept; lift the mouse near the red start point to close the loop."); repaint(); }
+      // A new road's zones were placed along the old one: they go with it.
+      if (made) { remember(); pts.current = made; setParams((p: any) => ({ ...p, ...NEW_SHAPE, ...(street ? { zones: [] } : {}) })); setSelected(0); setMode("edit"); setDrawError(""); redraw(); }
+      else { setDrawError(open ? "Draw a longer road with fewer tiny zigzags. The previous layout is kept." : `Draw a longer loop with fewer tiny zigzags. The previous layout is kept; lift the mouse near the red start point to close the ${street ? "ring" : "loop"}.`); repaint(); }
     }
   };
   const onWheel = (e: React.WheelEvent) => {
@@ -770,25 +807,28 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
   const stepIndex = Math.max(0, STEPS.findIndex((stepItem) => stepItem.value === tab));
   const length = spline?.length || 0;
 
-  const modeHelp = mode === "zone" ? `Drag along the road to cover a stretch with ${SURFACE_ZONES[zoneDraft.current]?.label.toLowerCase() || "the zone"} · right-click a zone to remove it · Ctrl+Z undoes`
+  const modeHelp = mode === "jump" ? `Click the road to put ${jumpKind === "gap" ? "a gap there: the road rises in a ramp, then it is cut and karts jump over it" : "a ramp there: karts leave its high end into the air and can do a trick"} · right-click one to remove it · Check says when a jump may be too long · Ctrl+Z undoes`
+    : mode === "zone" ? `Drag along the road to cover a stretch with ${SURFACE_ZONES[zoneDraft.current]?.label.toLowerCase() || "the zone"} · right-click a zone to remove it · Ctrl+Z undoes`
     : mode === "shortcut" ? "Click the road to start a shortcut · click off the road for bends (Shift+click for a bend over the road) · click the road to finish, then start another · the start line moves out of the way by itself · Esc cancels the shortcut being drawn · right-click an end to remove · Ctrl+Z undoes"
     : mode === "items" ? "Click the road to place a box · drag a blue box to move it along or across the road · right-click to remove it · Ctrl+Z / Ctrl+Y undo and redo."
     : mode === "height" ? "Drag a point up to raise the road or down to lower it. Hold Shift before dragging for finer control. ↑ / ↓ adjust the selected point; Ctrl+Z / Ctrl+Y undo and redo."
     : mode === "boost" ? "Click the road to add one · drag a yellow marker to move it · right-click its marker to remove it · Ctrl+Z undoes the placement."
     : mode === "draw"
-    ? "Draw the whole loop in one stroke. The curve follows your line; the dashed segment shows how it closes back to the red start point."
+    ? open ? "Draw the whole road in one stroke, from end A (the red point) to end B where you let go. The curve follows your line; it replaces the current layout (Ctrl+Z brings it back)."
+      : "Draw the whole loop in one stroke. The curve follows your line; the dashed segment shows how it closes back to the red start point."
     : "Drag a point to move it · click the road (yellow +) to add a point there · double-click off the road to add a point joined to the selected one · right-click or Delete removes the selected point · arrows nudge it · wheel zooms · middle-drag or Alt+drag pans";
 
   const allTools: { mode: Mode; label: string; aria: string; icon: React.ReactNode; help: string }[] = [
     { mode: "edit", label: "Points", aria: "Edit points", icon: <MousePointer2 />, help: "Move, add and remove the control points of the layout." },
     { mode: "height", label: "Height", aria: "Edit road height", icon: <ArrowUpDown />, help: "Raise or lower the road by dragging its points up or down. The layout stays in place." },
-    { mode: "draw", label: "Draw", aria: "Draw by hand", icon: <PenLine />, help: "Trace the whole track with the mouse in one stroke. It replaces the current layout (Undo brings it back)." },
+    { mode: "draw", label: "Draw", aria: "Draw by hand", icon: <PenLine />, help: `Trace the whole ${street ? "road" : "track"} with the mouse in one stroke. It replaces the current layout (Undo brings it back).` },
     { mode: "boost", label: "Boosts", aria: "Place boost panels", icon: <Zap />, help: "Click the road to add a boost panel. Drag its marker to move it; right-click to remove it." },
+    { mode: "jump", label: "Jumps", aria: "Place gaps and trick ramps", icon: <MoveUpRight />, help: "Click the road to cut a gap for karts to jump over, or to put a trick ramp. Right-click one to remove it." },
     { mode: "items", label: "Item boxes", aria: "Place item boxes", icon: <Package />, help: "Click the road to add an item box. Drag a box along or across the road; right-click removes it." },
     { mode: "shortcut", label: "Shortcut", aria: "Draw a shortcut", icon: <Route />, help: "Click the road where the shortcut leaves, click beside it for bends (Shift+click to put one over the road), then click the road where it rejoins. Anywhere on the lap: the start line moves out of the way." },
   ];
-  // A road added to a track is not drawn by hand (that makes a loop) and has no shortcuts.
-  const tools = street ? allTools.filter((t) => t.mode !== "draw" && t.mode !== "shortcut") : allTools;
+  // A road added to a track has no shortcuts. Drawn by hand, it is open or a ring as Closed loop says.
+  const tools = street ? allTools.filter((t) => t.mode !== "shortcut") : allTools;
   const removePoint = () => {
     if (pts.current.length <= minPoints) return;
     remember(); pts.current.splice(selected, 1); setSelected((s) => Math.min(s, pts.current.length - 1)); redraw();
@@ -811,19 +851,38 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
             <div role="group" aria-label="Tool" className="flex flex-wrap items-center rounded-md border bg-muted/30 p-0.5">
               {tools.map((t) => <Hint key={t.mode} title={t.aria} text={t.help}><Button size="sm" variant={mode === t.mode && !preview3D ? "secondary" : "ghost"} aria-pressed={mode === t.mode && !preview3D} aria-label={t.aria} className="h-7 px-2" onClick={() => { chooseTool(t.mode); setHover(null); }}>{t.icon} {t.label}</Button></Hint>)}
             </div>
-            <div role="group" aria-label="Generator view" className="ml-auto flex shrink-0 items-center rounded-md border bg-muted/30 p-0.5">
-              <Button size="sm" className="h-7 px-2.5" variant={!preview3D ? "secondary" : "ghost"} aria-label="Show 2D layout" aria-pressed={!preview3D} onClick={() => setPreview3D(false)}>2D</Button>
-              <Button size="sm" className="h-7 px-2.5" variant={preview3D ? "secondary" : "ghost"} aria-label="Show 3D preview" aria-pressed={preview3D} onClick={() => { setPreview3D(true); if (mode === "draw") setMode("edit"); }}>3D</Button>
-            </div>
           </div>
           <p className="m-0 min-h-8 shrink-0 text-[11px] leading-relaxed text-muted-foreground" data-tool-help>{preview3D ? "3D preview: drag to orbit, right-drag to pan, wheel to zoom. Click a blue point to select it and change it below. Go back to 2D to draw or place things."
             : <><span className="font-medium text-foreground">{TOOL_NAMES[mode]}</span> · {modeHelp}{mode !== "edit" && " · Esc goes back to Edit points."}</>}</p>
+          {mode === "jump" && !preview3D && <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs" data-jump-kind>
+            <div role="group" aria-label="Kind of jump" className="flex items-center rounded-md border bg-muted/30 p-0.5">
+              {([["gap", "Gap"], ["trick", "Trick ramp"]] as const).map(([kind, label]) => <Button key={kind} size="sm" variant={jumpKind === kind ? "secondary" : "ghost"} aria-pressed={jumpKind === kind} className="h-6 px-2 text-xs" onClick={() => setJumpKind(kind)}>{label}</Button>)}
+            </div>
+            <span className="text-muted-foreground">{([["gap", "gap"], ["trick", "trick ramp"]] as const).map(([kind, label]) => { const count = (params.zones || []).filter((z: any) => z.kind === kind).length; return `${count} ${label}${count === 1 ? "" : "s"}`; }).join(" · ")}</span>
+            <Button size="sm" variant="outline" className="ml-auto h-7 px-2.5 text-xs" title="Choose another look or your own picture for the ramps" onClick={() => { setTab("textures"); setTextureFocus("ramp"); }}>Ramp texture…</Button>
+            <span className="flex items-center gap-2" title="How high the trick ramps and the ramps before gaps rise, over about 1200 units">Ramp height
+              <NumberField aria-label="Ramp height" className="h-7 w-24 text-xs" min={RAMP_HEIGHTS[0]} max={RAMP_HEIGHTS[1]} step={50} value={params.rampHeight ?? DEFAULT_PARAMS.rampHeight} onValue={(v) => setParam("rampHeight", v)} />
+            </span>
+          </div>}
+          {mode === "height" && !preview3D && <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs" data-height-fill>
+            <span>Under raised road</span>
+            <div role="group" aria-label="Under raised road" className="flex items-center rounded-md border bg-muted/30 p-0.5">
+              <Button size="sm" variant={!params.fillSides ? "secondary" : "ghost"} aria-pressed={!params.fillSides} className="h-6 px-2 text-xs" onClick={() => setParam("fillSides", false)}>Pillars</Button>
+              <Button size="sm" variant={params.fillSides ? "secondary" : "ghost"} aria-pressed={!!params.fillSides} className="h-6 px-2 text-xs" onClick={() => setParam("fillSides", true)}>Filled</Button>
+            </div>
+            <span className="text-muted-foreground">{params.fillSides ? "Solid sides down to the ground, with the texture of the track's sides." : "The road stands on pillars."}</span>
+          </div>}
           {mode === "draw" && drawError && <p role="alert" className="m-0 text-xs text-destructive">{drawError}</p>}
           <div className="relative shrink-0">
             {preview3D ? <TrackGeneratorPreview3D model={previewModel} textures={texturePreview.textures} points={pts.current.map((p) => ({ ...p, y: p.y + (spline?.heightOffset || 0) }))} samples={spline?.samples || []} itemBoxes={previewTrack?.itemBoxes || []} selected={selected} onSelect={setSelected} fitRef={fit3D} />
-              : <canvas ref={canvas} width={W} height={H} className={cn("block h-auto w-full touch-none rounded-lg border", mode === "draw" || mode === "zone" ? "cursor-crosshair" : mode === "height" && hover && "point" in hover ? "cursor-ns-resize" : hover && "point" in hover ? "cursor-grab" : hover ? "cursor-copy" : "cursor-default")} onContextMenu={(e) => e.preventDefault()}
+              : <canvas ref={canvas} width={W} height={H} className={cn("block h-auto w-full touch-none rounded-lg border", mode === "draw" || mode === "zone" || mode === "jump" ? "cursor-crosshair" : mode === "height" && hover && "point" in hover ? "cursor-ns-resize" : hover && "point" in hover ? "cursor-grab" : hover ? "cursor-copy" : "cursor-default")} onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={onPointerDown} onDoubleClick={onDoubleClick} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onPointerLeave={() => setHover(null)} onWheel={onWheel} data-testid="generator-canvas" data-point-count={pts.current.length} data-selected-index={selected} />}
             <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-md border bg-background/90 p-0.5" data-map-zoom>
+              <div role="group" aria-label="Generator view" className="flex items-center">
+                <Button size="sm" className="h-7 px-2" variant={!preview3D ? "secondary" : "ghost"} aria-label="Show 2D layout" aria-pressed={!preview3D} onClick={() => setPreview3D(false)}>2D</Button>
+                <Button size="sm" className="h-7 px-2" variant={preview3D ? "secondary" : "ghost"} aria-label="Show 3D preview" aria-pressed={preview3D} onClick={() => { setPreview3D(true); if (mode === "draw") setMode("edit"); }}>3D</Button>
+              </div>
+              <span className="mx-0.5 h-5 w-px bg-border" />
               {!preview3D && <>
                 <Hint title="Zoom out" text="Show more of the map. The wheel zooms too; it does not resize the track."><Button size="icon-sm" variant="ghost" className="size-7" aria-label="Zoom 2D map out" disabled={W / view.current.scale >= MAX_VIEW_WIDTH - 1} onClick={() => zoom(1 / 1.15)}><ZoomOut /></Button></Hint>
                 <span className="w-10 text-center text-[11px] tabular-nums text-muted-foreground">{zoomPercent}%</span>
@@ -851,7 +910,7 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
           </div>
           {mode === "draw" && <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-md border px-2.5 py-2" data-drawing-area>
             <span className="text-xs font-medium">Drawing area</span>
-            <InfoTip text="World units visible on the canvas. This sets the view zoom; it does not resize the track. X and Z follow the canvas proportions." />
+            <InfoTip text={`World units visible on the canvas. This sets the view zoom; it does not resize the ${street ? "road" : "track"}. X and Z follow the canvas proportions.`} />
             <div className="flex items-center gap-1.5"><Label htmlFor="generator-view-width" className="text-xs">X</Label><NumberField id="generator-view-width" aria-label="Drawing area width" className="h-7 w-24 text-xs" min={MIN_VIEW_WIDTH} max={MAX_VIEW_WIDTH} step={1000} integer commit value={Math.round(W / view.current.scale)} onValue={(v) => setDrawingArea("x", v)} /></div>
             <div className="flex items-center gap-1.5"><Label htmlFor="generator-view-depth" className="text-xs">Z</Label><NumberField id="generator-view-depth" aria-label="Drawing area depth" className="h-7 w-24 text-xs" min={Math.ceil(MIN_VIEW_WIDTH * H / W)} max={Math.floor(MAX_VIEW_WIDTH * H / W)} step={1000} integer commit value={Math.round(H / view.current.scale)} onValue={(v) => setDrawingArea("z", v)} /></div>
           </div>}
@@ -965,8 +1024,20 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
                 </section>
                 <section className="flex flex-col gap-1">
                   <div className="text-xs font-medium">On the map</div>
-                  <p className="m-0 text-[11px] leading-snug text-muted-foreground">{street ? "The red point is the road's first end (A) and the arrows show which way it goes. A goes towards the place the editor looks at when the road is put on the track." : "The red point is the start and finish line; the arrows show the driving direction. Keep the start on a straight part: the twelve karts line up behind it."}</p>
+                  <p className="m-0 text-[11px] leading-snug text-muted-foreground">{street ? "The red point is the road's first end (A) and the arrows show which way it goes." : "The red point is the start and finish line; the arrows show the driving direction. Keep the start on a straight part: the twelve karts line up behind it."}</p>
                 </section>
+                {street && !editing && <section className="flex flex-col gap-1" data-street-join>
+                  <Label htmlFor="street-join" className="text-xs font-medium">Put on the track</Label>
+                  <SelectBox id="street-join" aria-label="How the road is put on the track" value={open ? params.join || "none" : "none"} disabled={!open} onChange={(e) => setParam("join", e.target.value)} className="h-7 rounded-md border bg-background px-1.5 text-xs">
+                    <option value="none">Its middle where you click</option>
+                    <option value="a">End A joins the track</option>
+                    <option value="ab">Both ends join the track</option>
+                  </SelectBox>
+                  <p className="m-0 text-[11px] leading-snug text-muted-foreground">{!open ? "A ring has no ends: after Add, click where its middle goes."
+                    : params.join === "a" ? "After Add, click the track where A joins it. A takes the height of that place and the road leaves along the track (its enemy route), the way the camera looks. Click near the end of a road added before and the new one carries it on."
+                    : params.join === "ab" ? "After Add, click where A joins, then where B joins (the end of a road added before works too). The road is turned and stretched or shortened to reach both, and its heights eased to meet them; its width stays."
+                    : "After Add, click where the middle of the road goes. A points the way the camera looks."}</p>
+                </section>}
               </TabsContent>
               <TabsContent value="road" className="mt-0 flex flex-col gap-3">
                 {!open && <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-0.5">
@@ -986,6 +1057,11 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
                   <p className="col-span-2 m-0 text-[11px] leading-snug text-muted-foreground">Walls along both edges keep karts on the track. Without them, falling off the edge brings Lakitu.</p>
                 </div>
                 {params.walls && num("wallHeight", "Wall height", 100, 5000, 50, "How high the walls are. Bridges must be higher than this above the road below.")}
+                <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-0.5">
+                  <Label>Fill under raised road</Label>
+                  <Switch checked={!!params.fillSides} onCheckedChange={(v) => setParam("fillSides", v)} aria-label="Fill under raised road" />
+                  <p className="col-span-2 m-0 text-[11px] leading-snug text-muted-foreground">On: where the road is above the ground, its sides go down to the ground, covered with the texture of the track's sides (Textures, Track sides and underside), and are solid. Off: the road stands on pillars. Where another road passes under, it stays open either way.</p>
+                </div>
                 <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-0.5">
                   <Label>Kerbs</Label>
                   <Switch checked={params.kerbs !== false} onCheckedChange={(v) => setParam("kerbs", v)} aria-label="Kerbs" />
@@ -1007,17 +1083,21 @@ export function TrackGeneratorDialog({ hasSzs, close, street = false, initial }:
                 <div className="flex flex-wrap gap-1.5"><Button size="sm" variant="outline" onClick={() => chooseTool("boost")}><Zap /> Place on drawing</Button><Button size="sm" variant="ghost" onClick={() => { remember(); setParam("boostPositions", undefined); }}>Auto place</Button><Button size="sm" variant="ghost" onClick={() => { remember(); setParam("boostPositions", []); }}>Remove all</Button></div>
                 {num("boostLength", "Boost panel length", 400, 4000, 100, "Length along the road. Panels follow its curve, height and driving direction.")}
               </TabsContent>
-              <TabsContent value="textures" className="mt-0 flex flex-col gap-3"><TrackTextures params={params} change={setParam} busy={setTextureBusy} textures={texturePreview.textures} /></TabsContent>
+              <TabsContent value="textures" className="mt-0 flex flex-col gap-3"><TrackTextures params={params} change={setParam} busy={setTextureBusy} textures={texturePreview.textures} focus={textureFocus} seen={() => setTextureFocus(null)} /></TabsContent>
               <TabsContent value="effects" className="mt-0 flex flex-col gap-4" data-effects-step>
                 <section className="flex flex-col gap-1.5" data-surface-zones>
                   <div className="text-xs font-medium">Surface zones</div>
-                  <p className="m-0 text-[11px] leading-snug text-muted-foreground">Stretches of road with another surface, which the game drives differently: ice slides, mud and sand slow karts down, a boost ramp throws them into the air with a trick, lava beside the road sends a kart that falls in back to the road, and a tunnel covers the road with a roof.</p>
+                  <p className="m-0 text-[11px] leading-snug text-muted-foreground">Stretches of road with another surface, which the game drives differently: ice slides, mud and sand slow karts down, a boost ramp throws them into the air with a trick, a trick ramp rises from the road for them to jump off with a trick, a gap cuts the road for karts to jump over (with a ramp just before it; a kart falling short is brought back by Lakitu), lava beside the road sends a kart that falls in back to the road, and a tunnel covers the road with a roof. Gaps and trick ramps are quicker to place with the Jumps tool above the map.</p>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <SelectBox aria-label="Kind of zone to draw" value={zoneDraft.current} onChange={(e) => { zoneDraft.current = e.target.value; repaint(); }} className="h-7 rounded-md border bg-background px-1.5 text-xs">
                       {Object.entries(SURFACE_ZONES).map(([kind, zone]: [string, any]) => <option key={kind} value={kind}>{zone.label}</option>)}
                     </SelectBox>
                     <Button size="sm" variant={mode === "zone" ? "secondary" : "outline"} className="h-7 px-2.5 text-xs" aria-pressed={mode === "zone"} onClick={() => { chooseTool("zone"); setTab("effects"); }}><PenLine /> Draw on the road</Button>
-                    <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-label="Add a zone" onClick={() => { remember(); setParam("zones", [...(params.zones || []), { from: .4, to: .6, kind: zoneDraft.current }]); }}>Add</Button>
+                    <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" aria-label="Add a zone" onClick={() => {
+                      // A gap or a trick ramp is short; other zones cover a fifth of the road.
+                      const short = (zoneDraft.current === "gap" || zoneDraft.current === "trick") && !!spline?.samples?.length;
+                      remember(); setParam("zones", [...(params.zones || []), { ...(short ? jumpZone(.5, spline.samples.length, spline.length, !open) : { from: .4, to: .6 }), kind: zoneDraft.current }]);
+                    }}>Add</Button>
                     {!!params.zones?.length && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => { remember(); setParam("zones", []); }}>Remove all</Button>}
                   </div>
                   {(params.zones || []).map((zone: any, k: number) => (

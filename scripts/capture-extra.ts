@@ -162,7 +162,11 @@ try {
   await clickText('[role="dialog"] button', "Add road to track");
   await page.waitForFunction(() => (window as any).app.viewport.tool?.kind === "PICK", { timeout: 10000 });
   await page.evaluate(() => { const a = (window as any).app, p = a.doc.kmp.KTPT[0].pos; a.placeAt([p[0], p[1] + 1200, p[2] + 9000]); });
-  await page.waitForFunction(() => (window as any).done, { timeout: 600000 });
+  // The track's walls on the road, when there are any, are taken out.
+  await page.waitForFunction(() => {
+    [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent?.trim() === "Take them out")?.click();
+    return (window as any).done;
+  }, { timeout: 600000, polling: 500 });
   await page.waitForSelector("[data-edit-street]", { timeout: 20000 });
   await page.evaluate(() => {
     const a = (window as any).app, vp = a.viewport, road = a.primitiveStore().primitives.find((p: any) => p.spec.shape === "street");

@@ -1,5 +1,6 @@
 // Native controls, vertical dragging, Undo/Redo and the height in the generated BRRES.
 // bun run build && bun tests/generator-height.smoke.ts
+import { answerGeneratorFiles } from './generator-files-answer';
 import puppeteer from 'puppeteer-core';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -186,6 +187,7 @@ try {
   await page.click('[aria-label="Edit road height"]');
   await page.waitForSelector('[data-testid="generator-canvas"]');
   check(await page.$eval(field, (e: HTMLInputElement) => e.value) === '2500', 'the Height tool returns to the 2D drawing without losing the edited track');
+  await answerGeneratorFiles(page);
   await page.evaluate(() => { ([...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === 'Generate track') as HTMLElement).click(); });
   let editor: any;
   for (let i = 0; ; i++) {

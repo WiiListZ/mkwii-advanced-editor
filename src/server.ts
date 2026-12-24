@@ -1,7 +1,7 @@
 // Local HTTP server (runs in a worker): serves the UI and gives it access to files on disk.
 // Listens on 127.0.0.1 only, and every API call must carry the token generated at startup.
 
-import { appendFile, cp, mkdir, mkdtemp, copyFile, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, copyFile, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join, dirname, basename, resolve, sep } from "node:path";
 import { assets } from "./embedded.gen.ts";
@@ -32,6 +32,7 @@ import { listVersions, readVersion, restoreVersion, saveVersion } from "./track-
 import { CupTrackDrafts } from "./cup-track-drafts.ts";
 import { createSnapshot, deleteSnapshot, listSnapshots, restoreSnapshot } from "./snapshots.ts";
 import { changeBRRESResources } from "./brres-resources.ts";
+import { replaceFile } from "./replace-file.ts";
 // @ts-ignore - plain JS module shared with the UI
 import { yaz0Compress } from "../web/js/formats/yaz0.js";
 
@@ -692,7 +693,7 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
         const temporary = `${settingsFile}.${crypto.randomUUID()}.tmp`;
         try {
           await Bun.write(temporary, JSON.stringify(next, null, 2));
-          await rename(temporary, settingsFile);
+          await replaceFile(temporary, settingsFile);
           if ("discordActivity" in patch) discordPresence.setEnabled(next.discordActivity !== false);
         } catch (error) { await rm(temporary, { force: true }); throw error; }
         return next;

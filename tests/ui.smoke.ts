@@ -1,6 +1,7 @@
 // UI smoke test: runs the real UI in headless Edge, reports errors and saves screenshots.
 // Usage: bun run tests/ui.smoke.ts <screenshot-dir>
 import puppeteer from "puppeteer-core";
+import { answerGeneratorFiles } from "./generator-files-answer";
 import { AREA_TYPES } from "../web/js/data/defs.js";
 import { AREA_TYPE_HELP } from "../web/js/data/help.js";
 
@@ -125,6 +126,7 @@ await page.evaluate(() => { (window as any).app.cmd("newTrack", true); }); // th
 await wait(500);
 await shot("2-generator");
 const clickButton = (text: string) => page.evaluate((t) => { ([...document.querySelectorAll("[role=dialog] button, [role=alertdialog] button")].find((b) => b.textContent?.includes(t)) as HTMLElement)?.click(); }, text);
+await answerGeneratorFiles(page);
 await clickButton("Generate track");
 // Building the model, sky and minimap takes a while: wait for the result, not for a fixed time.
 await page.waitForFunction(() => [...document.querySelectorAll("[role=dialog] button, [role=alertdialog] button")].some((b) => b.textContent?.includes("Start editing")), { timeout: 180000 });

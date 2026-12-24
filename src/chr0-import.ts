@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 // @ts-ignore Shared reader used by the editor.
 import { parseBRRES, evalTrack, signedNormalArrays } from "../web/js/formats/brres.js";
+// @ts-ignore Shared with the editor.
+import { separateNames } from "../web/js/formats/brres-version.js";
 
 export type ImportedAnimation = {
   name: string;
@@ -103,6 +105,7 @@ const flags = ((1 << 0) | (1 << 22) | (1 << 23) | (1 << 24) | (3 << 25) | (3 << 
 export async function removeCHR0(brres: Uint8Array, name: string, dir: string) {
   const wszst = wszstPath();
   if (!wszst) throw new Error("Removing an animation requires Wiimm's SZS tools (wszst).");
+  brres = separateNames(brres);
   const before = parseBRRES(brres);
   if (!before.chr.has(name)) throw new Error(`Animation ${name} not found`);
   const source = join(dir, "source.brres"), extracted = join(dir, "extracted"), output = join(dir, "result.brres");

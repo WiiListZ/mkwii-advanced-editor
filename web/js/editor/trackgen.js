@@ -2,7 +2,7 @@
 // (collision triangles, visual model, and a complete KMP with routes, checkpoints and respawns).
 
 import { emptyKMP, make } from '../formats/kmp.js';
-import { trackMaterials, MATERIAL_ROLES } from './track-styles.js';
+import { trackMaterials, MATERIAL_ROLES, RAMP_SURFACES } from './track-styles.js';
 import { smoothRoadGrades } from './road-grades.js';
 import { startGridWidths, uncoveredStartGrid } from './start-grid.js';
 import { fitFreehand } from './freehand.js';
@@ -43,6 +43,7 @@ export const DEFAULT_PARAMS = {
   trickable: true,
   fallDepth: 4000,
   zones: [],            // stretches of another surface: { from, to, kind } (SURFACE_ZONES)
+  rampHeight: 300,      // how high the trick ramps and the ramps before gaps rise (RAMP_HEIGHTS)
   weather: 'none',      // WEATHER
   lamps: 'none',        // LAMP_SPACING
   centreLine: 'none',   // CENTRE_LINES: a line painted along the middle of the road
@@ -540,6 +541,7 @@ export function layoutIssues(points, params = {}) {
   if (tight.length) issues.push({ level: 'info', message: 'Some turns are tighter than the road is wide (blue marks): the inside of the turn is made narrower there so the road does not fold over. Spread the points of the turn for a wider road.', at: thin(tight, P.roadWidth) });
   if (flattened.length) issues.push({ level: 'info', message: 'Some slopes are too steep to climb (blue marks): the height change is spread over a longer stretch.', at: flattened });
   if (unreached.length) issues.push({ level: 'info', message: `${unreached.length === 1 ? 'A point does' : 'Some points do'} not reach ${unreached.length === 1 ? 'its' : 'their'} height (blue marks): the steepest slope allowed there is too gentle for the distance to the next points. Raise Steepest slope, or move the points further apart.`, at: thin(unreached, P.roadWidth) });
+  issues.push(...gapIssues(samples, P));
   if (P.street) {
     if (length < 1000) issues.push({ level: 'error', message: 'The road is too short. Make it at least 1000 units long.', at: [] });
     return issues;
@@ -558,6 +560,48 @@ export function generatedTrackIssues(track) {
   // is fixed by moving the start.
   const shortcuts = (track?.shortcutProblems || []).map((message) => ({ level: 'warning', message, at: [], ...(/skips the start line/.test(message) ? { fix: 'start' } : {}) }));
   return [...shortcuts, ...(checkpoints > 255 ? [{ level: 'error', message: `This layout needs ${checkpoints} checkpoints, beyond the game's 255-checkpoint limit. Simplify the tight bends before generating the track.`, at: [] }] : [])];
+}
+
+// Gaps karts cannot jump: on the start line or the starting grid behind it (error), a far side
+// higher than where they jump, or a long gap with no climb before it nor drop after it (warnings:
+// a rough guide; only the game shows whether karts make the jump).
+// About how far a slow kart (50cc) flies off a slope before it is `drop` lower: an estimate from its
+// speed and fall per frame, without tricks, boosts or gliding.
+function jumpReach(climb, drop, speed = 64, gravity = 1.3) {
+  const level = speed / Math.hypot(1, climb), up = level * climb, under = up * up + 2 * gravity * drop;
+  return under < 0 ? 0 : level * (up + Math.sqrt(under)) / gravity;
+}
+function gapIssues(samples, P) {
+  const n = samples.length, open = !!P.open, segments = open ? n - 1 : n;
+  if (segments < 1 || !Array.isArray(P.zones) || !P.zones.some((z) => z?.kind === 'gap' || z?.kind === 'trick')) return [];
+  const zones = segmentZones(P.zones, segments, !open), { gap } = zones, issues = [];
+  const run = (i) => Math.hypot(samples[(i + 1) % n][0] - samples[i][0], samples[(i + 1) % n][2] - samples[i][2]);
+  const ramps = jumpRamps(zones, Array.from({ length: segments }, (_, i) => run(i)), P.rampHeight, !open, new Set(P.street ? [] : [0]));
+  if (!P.street && !open) {
+    // The start line and the twelve karts' grid, about 6000 units behind it.
+    let behind = 0, onGrid = gap[0], ramped = false;
+    for (let k = 1; k < segments && behind < 6000; k++) { const i = segments - k; behind += run(i); onGrid ||= gap[i]; ramped ||= ramps.on.has(i); }
+    if (ramped && !onGrid) issues.push({ level: 'error', message: 'A ramp is on the starting grid: karts would start on it. Move the trick ramp or the gap after it (Effects), or the start.', at: [[samples[0][0], samples[0][2]]] });
+    if (onGrid) issues.push({ level: 'error', message: 'A gap is on the start line or the starting grid behind it: karts would start over it. Move the gap (Effects) or the start.', at: [[samples[0][0], samples[0][2]]] });
+  }
+  const unreachable = [], higher = [];
+  for (const [first, count] of gapRuns(gap, !open)) {
+    const last = first + count;
+    if (open && (first === 0 || last >= segments)) continue; // At an end of a road: it is only shorter.
+    let length = 0;
+    for (let k = 0; k < count; k++) length += run((first + k) % segments);
+    const take = samples[first], land = samples[last % n], middle = samples[(first + Math.floor(count / 2)) % n];
+    let back = 0, k = 0;
+    while (back < 800 && k < segments - count) { k++; back += run((first - k + n) % n); }
+    // Off the end of the ramp, as high as it is and as steep as it and the road under it are.
+    const s = (first - 1 + segments) % segments, lip = ramps.high[s];
+    const climb = (back > 0 ? (take[1] - samples[(first - k + n) % n][1]) / back : 0) + (lip - ramps.low[s]) / Math.max(1, run(s)), drop = take[1] + lip - land[1];
+    if (drop < -100) higher.push([middle[0], middle[2]]);
+    else if (length > jumpReach(climb, drop) * .85) unreachable.push([middle[0], middle[2]]);
+  }
+  if (higher.length) issues.push({ level: 'warning', message: 'The far side of a gap is higher than where karts jump: they would hit its edge. Lower the far side, raise the road before the gap (Height), or make the ramp higher.', at: higher });
+  if (unreachable.length) issues.push({ level: 'warning', message: 'A gap may be too long for its ramp: slower karts can fall short. Make the ramp higher (Ramp height), the far side lower, or the gap shorter, and try it in the game.', at: unreachable });
+  return issues;
 }
 
 // One mark per area, so a long overlap is not drawn as dozens of circles.
@@ -685,14 +729,19 @@ export const SURFACE_ZONES = {
   sand: { label: 'Sand', flag: 0x0002, mat: 'sandroad', noTrick: true },
   mud: { label: 'Mud', flag: 0x0004, mat: 'mud', noTrick: true },
   ramp: { label: 'Boost ramp', flag: 0x0007, mat: 'boost', noTrick: true },
+  // A ramp on the road, trickable: karts leave its high end into the air (jumpRamps).
+  trick: { label: 'Trick ramp', flag: 0x0000, mat: 'road', trick: true },
+  // A cut in the road, jumped over: no road, collision or walls there. The road just before it is a
+  // trick ramp; a kart falling short drops to the fall boundary below and Lakitu brings it back.
+  gap: { label: 'Gap (jump over it)', gap: true },
   lava: { label: 'Lava beside the road', flag: 0x000A, mat: 'lava', verges: true },
   tunnel: { label: 'Tunnel', tunnel: true },
 };
 
-// Which zone each segment (frame i to i + 1) is in: the road's surface, its verges' and whether it
-// runs in a tunnel. A later zone wins where two overlap.
+// Which zone each segment (frame i to i + 1) is in: the road's surface, its verges', whether it
+// runs in a tunnel and whether it is cut out (a gap). A later zone wins where two overlap.
 export function segmentZones(list, segments, closed = true) {
-  const road = new Array(segments).fill(null), verges = new Array(segments).fill(null), tunnel = new Array(segments).fill(false);
+  const road = new Array(segments).fill(null), verges = new Array(segments).fill(null), tunnel = new Array(segments).fill(false), gap = new Array(segments).fill(false);
   const unit = (v) => Math.max(0, Math.min(1, v));
   for (const zone of Array.isArray(list) ? list : []) {
     const kind = SURFACE_ZONES[zone?.kind];
@@ -703,11 +752,79 @@ export function segmentZones(list, segments, closed = true) {
     for (let k = 0; k < Math.min(segments, span); k++) {
       const i = (first + k) % segments;
       if (kind.tunnel) tunnel[i] = true;
+      else if (kind.gap) gap[i] = true;
       else if (kind.verges) verges[i] = kind;
       else road[i] = kind;
     }
   }
-  return { road, verges, tunnel };
+  return { road, verges, tunnel, gap };
+}
+
+// Where a gap or a trick ramp placed at `t` (0-1 along the road) begins and ends: whole segments, about
+// JUMP_LENGTH units and never longer than that when more than one segment, so that rounding does not
+// turn it into a gap Check calls long. samples: how many the road has; length: in units.
+export const JUMP_LENGTH = 1200;
+export function jumpZone(t, samples, length, closed = true) {
+  const segments = Math.max(1, closed ? samples : samples - 1), step = Math.max(1, length) / segments;
+  const count = Math.min(segments, Math.max(1, Math.floor(JUMP_LENGTH / step + 1e-6)));
+  let first = Math.round(t * segments - count / 2);
+  if (!closed) { first = Math.max(0, Math.min(segments - count, first)); return { from: first / segments, to: (first + count) / segments }; }
+  first = ((first % segments) + segments) % segments;
+  return { from: first / segments, to: ((first + count) % segments) / segments };
+}
+
+// The ramps of a road: before each gap, and on each trick ramp zone. The road itself rises evenly over
+// RAMP_LENGTH units (a longer zone is flat before that) to `height`, never steeper than one in two.
+// `lengths`: of each segment; `flat`: segments that must stay level (the start line, junctions).
+// Returns the height above the road where each segment begins and ends, 0 away from ramps, the
+// segments of the ramps, and for each of these where it is in its ramp (from, to: 0..1 along it).
+export const RAMP_LENGTH = 1200, RAMP_HEIGHTS = [100, 600];
+export function jumpRamps(zones, lengths, height = 300, closed = true, flat = new Set()) {
+  const segments = lengths.length, low = new Array(segments).fill(0), high = new Array(segments).fill(0), on = new Set(), part = new Map();
+  const top = Math.max(RAMP_HEIGHTS[0], Math.min(RAMP_HEIGHTS[1], Number.isFinite(height) ? height : 300));
+  // Where ramps end: at a gap, or at the end of a trick ramp zone.
+  const ends = new Set();
+  for (const [first] of gapRuns(zones.gap, closed)) if (closed || first > 0) ends.add((first - 1 + segments) % segments);
+  const tricks = zones.road.map((zone, i) => !!zone?.trick && !zones.gap[i]);
+  for (const [first, count] of gapRuns(tricks, closed)) ends.add((first + count - 1) % segments);
+  for (const end of ends) {
+    // A trick ramp zone right before a gap is that gap's ramp.
+    const next = (end + 1) % segments, gapAfter = (closed || end + 1 < segments) && zones.gap[next];
+    const run = [];
+    let length = 0;
+    for (let k = 0; k < segments && length < RAMP_LENGTH * .9; k++) {
+      const i = end - k;
+      if (!closed && i < 0) break;
+      const s = (i + segments) % segments;
+      if (zones.gap[s] || flat.has(s) || on.has(s) || (!gapAfter && !tricks[s])) break;
+      run.unshift(s); length += lengths[s];
+    }
+    if (!run.length || !(length > 0)) continue;
+    const rise = Math.min(top, length / 2);
+    let along = 0;
+    for (const s of run) {
+      const from = along / length;
+      along += lengths[s]; on.add(s); low[s] = rise * from; high[s] = rise * along / length;
+      part.set(s, { from, to: along / length, length, rise });
+    }
+  }
+  return { low, high, on, part };
+}
+
+// The gaps of a road as runs of segments [first, count] (on a closed road one can wrap past the start).
+export function gapRuns(gap, closed = true) {
+  const n = gap.length, runs = [];
+  if (!n || gap.every(Boolean)) return gap.every(Boolean) && n ? [[0, n]] : runs;
+  // Start counting after a segment that is not cut, so a run across the start stays whole.
+  const begin = closed ? gap.findIndex((g) => !g) : 0;
+  for (let k = 0; k < n; k++) {
+    const i = (begin + k) % n;
+    if (!gap[i]) continue;
+    const previous = (i - 1 + n) % n;
+    if (k > 0 && gap[previous] && (closed || i > 0)) { runs[runs.length - 1][1]++; continue; }
+    runs.push([i, 1]);
+  }
+  return runs;
 }
 
 export const LAMP_SPACING = { none: 0, some: 4500, many: 2600 };
@@ -917,6 +1034,53 @@ export function generateTrack(points, params = {}) {
   };
   const trickable = P.trickable ? trickSegments(frames, P.step, !open) : new Set();
   const zones = segmentZones(P.zones, segments, !open);
+  // The ramps: the road rises, trickable, before each gap and on trick ramp zones. Level where a
+  // shortcut meets the road, which would not meet it any more, and on the start line.
+  const level = new Set(street ? [] : [0]), beside = Math.ceil(P.roadWidth / P.step);
+  for (const s of shortcuts) for (const at of [s.i, s.j]) for (let k = -beside; k <= beside; k++) level.add(((at + k) % segments + segments) % segments);
+  const ramps = jumpRamps(zones, Array.from({ length: segments }, (_, i) => Math.hypot(frames[(i + 1) % n].c[0] - frames[i].c[0], frames[(i + 1) % n].c[2] - frames[i].c[2])), P.rampHeight, !open, level);
+  const lift = (p, height) => [p[0], p[1] + height, p[2]];
+  // A ramp is framed by a rail outside each edge of the road, where the shoulder has room for it:
+  // only drawn, as wide as RAIL, its outer side the solid side of the ramp.
+  const RAIL = 70, RAIL_HEIGHT = 45;
+  const rail = (frame, side, height) => {
+    const edge = side > 0 ? frame.L : frame.R, out = (side > 0 ? frame.ol : frame.or) > RAIL ? RAIL : 0;
+    return [edge[0] + frame.left[0] * side * out, edge[1] + side * out * (frame.tilt || 0) + height, edge[2] + frame.left[1] * side * out];
+  };
+  // The high end of a ramp, from its top down to the road; solid unless a gap follows.
+  const rampEnd = (f, height, solid) => {
+    const full = height + RAIL_HEIGHT, top = 1 - RAIL_HEIGHT / full, width = Math.max(1, Math.round((f.hl + f.hr) / full));
+    const quad = [rail(f, 1, height), rail(f, -1, height), rail(f, -1, 0), rail(f, 1, 0)], uv = [[0, top], [width, top], [width, 0], [0, 0]];
+    for (const order of [[0, 1, 2], [0, 2, 3]]) {
+      if (solid) tri(...order.map((k) => quad[k]), 0x000C, 'rampside', order.flatMap((k) => uv[k]));
+      else face(...order.map((k) => quad[k]), 'rampside', order.flatMap((k) => uv[k]));
+    }
+    // The ends of the rails, above it.
+    for (const [a, b] of [[rail(f, 1, height), lift(f.L, height)], [lift(f.R, height), rail(f, -1, height)]]) {
+      const w = Math.hypot(b[0] - a[0], b[2] - a[2]) / full;
+      if (w < .001) continue;
+      face(lift(a, RAIL_HEIGHT), lift(b, RAIL_HEIGHT), b, 'rampside', [0, 1, w, 1, w, top]);
+      face(lift(a, RAIL_HEIGHT), b, a, 'rampside', [0, 1, w, top, 0, top]);
+    }
+  };
+  const materials = trackMaterials(P), rampPicture = !!materials.ramp.image || RAMP_SURFACES.includes(materials.ramp.surface);
+  // Whether a stretch of road (or a shortcut) passes under the deck near `center` (its underside at
+  // `top`): pillars and filled sides stay out of its way.
+  const skipNear = Math.ceil((P.roadWidth + P.offroadWidth * 2) * 2 / P.step);
+  const passesUnder = (i, center, top) => frames.some((other, j) => {
+    const delta = Math.min(Math.abs(i - j), n - Math.abs(i - j));
+    return delta > skipNear && other.c[1] < top + 250 && Math.hypot(other.c[0] - center[0], other.c[2] - center[2]) < other.half + P.offroadWidth + 350;
+  }) || shortcuts.some((s) => s.frames.some((other) => other.c[1] < top + depth + 60 && Math.hypot(other.c[0] - center[0], other.c[2] - center[2]) < other.half + 300));
+  // The deck cut across at frame f, seen from both sides (the edges of a gap); with `solid`, a wall
+  // of the collision too, so a kart arriving short hits it.
+  const cutAcross = (f, solid) => {
+    const quad = [f.LO, f.RO, lower(f.RO), lower(f.LO)], width = Math.hypot(f.RO[0] - f.LO[0], f.RO[2] - f.LO[2]) / 900, h = depth / 600;
+    const uv = [[0, 0], [width, 0], [width, h], [0, h]];
+    for (const order of [[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]]) {
+      if (solid) tri(...order.map((k) => quad[k]), 0x000C, 'foundation', order.flatMap((k) => uv[k]));
+      else face(...order.map((k) => quad[k]), 'foundation', order.flatMap((k) => uv[k]));
+    }
+  };
   const tunnelHeight = Math.max(1600, (P.wallHeight || 0) + 900);
   let dist = 0;
   for (let i = 0; i < segments; i++) {
@@ -925,11 +1089,23 @@ export function generateTrack(points, params = {}) {
     const previousDist = dist;
     dist += Math.hypot(g.c[0] - f.c[0], g.c[1] - f.c[1], g.c[2] - f.c[2]);
     const v1 = dist / P.roadWidth;
+    if (zones.gap[i]) {
+      // A gap: nothing of the road here, only its edges where it stops and goes on.
+      const before = (i - 1 + segments) % segments, after = (i + 1) % segments;
+      if ((!open || i > 0) && !zones.gap[before]) cutAcross(f, false);
+      if ((!open || i + 1 < segments) && !zones.gap[after]) cutAcross(g, true);
+      continue;
+    }
     const isBoost = boostSegments.has(i), zone = i === 0 && !street ? null : zones.road[i], verge = zones.verges[i], tunnel = zones.tunnel[i];
-    const roadFlag = (isBoost ? 0x0006 : zone ? zone.flag : 0x0000) | (trickable.has(i) && !zone?.noTrick ? 0x2000 : 0);
-    const roadMat = isBoost ? 'boost' : i === 0 && !street ? 'startline' : zone ? zone.mat : 'road';
+    const roadFlag = (isBoost ? 0x0006 : zone ? zone.flag : 0x0000) | ((trickable.has(i) || ramps.on.has(i) || zone?.trick) && !zone?.noTrick ? 0x2000 : 0);
+    const onRamp = ramps.on.has(i), rise0 = ramps.low[i], rise1 = ramps.high[i];
+    const roadMat = isBoost ? 'boost' : i === 0 && !street ? 'startline' : zone && !zone.trick ? zone.mat : onRamp ? 'ramp' : 'road';
     const striped = roadMat !== 'boost' && roadMat !== 'startline';
-    const roadV0 = isBoost ? boostSegments.get(i)[0] : striped ? v0 : 0, roadV1 = isBoost ? boostSegments.get(i)[1] : striped ? v1 : roadMat === 'boost' ? 1 : .125;
+    // One picture covers a ramp, its top at the high end; a tiled surface keeps its proportions.
+    const part = roadMat === 'ramp' ? ramps.part.get(i) : null, rampV = part && (rampPicture ? 1 : part.length / P.roadWidth);
+    const roadV0 = isBoost ? boostSegments.get(i)[0] : part ? part.from * rampV : striped ? v0 : 0, roadV1 = isBoost ? boostSegments.get(i)[1] : part ? part.to * rampV : striped ? v1 : roadMat === 'boost' ? 1 : .125;
+    // The road's corners, up on a ramp.
+    const fL = lift(f.L, rise0), fR = lift(f.R, rise0), gL = lift(g.L, rise1), gR = lift(g.R, rise1);
     // A start line on a bend can be a trapezoid. Mapping each triangle to a rectangle
     // bends the checker stripes into a chevron along the diagonal; project both from
     // the same road plane instead, keeping the checks square and continuous.
@@ -944,10 +1120,10 @@ export function generateTrack(points, params = {}) {
       // straight onto the texture bend its lines at their diagonal, so the edge line of the road
       // zigzags: the model is cut into strips across the road, each nearly a parallelogram. The
       // collision keeps its two triangles.
-      cutFace([junctions.down], f.L, f.R, g.R, roadFlag, null);
-      cutFace([junctions.down], f.L, g.R, g.L, roadFlag, null);
+      cutFace([junctions.down], fL, fR, gR, roadFlag, null);
+      cutFace([junctions.down], fL, gR, gL, roadFlag, null);
       const strips = Math.max(1, Math.round((f.hl + f.hr) / ROAD_STRIP));
-      const across = (frame, u) => [0, 1, 2].map((k) => frame.L[k] + (frame.R[k] - frame.L[k]) * u);
+      const across = (frame, u) => [0, 1, 2].map((k) => frame.L[k] + (frame.R[k] - frame.L[k]) * u + (k === 1 ? frame === f ? rise0 : rise1 : 0));
       for (let c = 0; c < strips; c++) {
         const u0 = c / strips, u1 = (c + 1) / strips;
         const fa = across(f, u0), fb = across(f, u1), ga = across(g, u0), gb = across(g, u1);
@@ -955,8 +1131,32 @@ export function generateTrack(points, params = {}) {
         cutFace(roadOpen, fa, gb, ga, null, roadMat, [u0, roadV0, u1, roadV1, u0, roadV1]);
       }
     } else {
-      cutFace([junctions.down], f.L, f.R, g.R, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, f.R, g.R) : [0, roadV0, 1, roadV0, 1, roadV1]);
-      cutFace([junctions.down], f.L, g.R, g.L, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, g.R, g.L) : [0, roadV0, 1, roadV1, 0, roadV1]);
+      cutFace([junctions.down], fL, fR, gR, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, f.R, g.R) : [0, roadV0, 1, roadV0, 1, roadV1]);
+      cutFace([junctions.down], fL, gR, gL, roadFlag, roadMat, roadMat === 'startline' ? startUV(f.L, g.R, g.L) : [0, roadV0, 1, roadV1, 0, roadV1]);
+    }
+    if (onRamp) {
+      // Its sides, down to the road's edges, and its high end.
+      // The picture of the sides follows their top edge: its top there, its bottom at the road under
+      // the high end.
+      const { from, to, length: long, rise } = ramps.part.get(i), full = rise + RAIL_HEIGHT, tiles = Math.max(1, Math.round(long / full));
+      const s0 = from * tiles, s1 = to * tiles, r0 = from > 0 ? RAIL_HEIGHT : 0, r1 = RAIL_HEIGHT;
+      const b0 = 1 - (rise0 + r0) / full, b1 = 1 - (rise1 + r1) / full, t0 = 1 - r0 / full, t1 = 1 - r1 / full;
+      for (const side of [1, -1]) {
+        const p = rail(f, side, 0), q = rail(g, side, 0), pt = rail(f, side, rise0), qt = rail(g, side, rise1), pi = side > 0 ? fL : fR, qi = side > 0 ? gL : gR;
+        // Seen from outside on either side of the road, or from above.
+        const put = (add, a, b, c, uv) => side > 0 ? add(a, b, c, uv) : add(a, c, b, [uv[0], uv[1], uv[4], uv[5], uv[2], uv[3]]);
+        const solid = (a, b, c, uv) => tri(a, b, c, 0x000C, 'rampside', uv), drawn = (a, b, c, uv) => face(a, b, c, 'rampside', uv);
+        put(solid, pt, qt, q, [s0, t0, s1, t1, s1, b1]);
+        if (rise0 > 0) put(solid, pt, q, p, [s0, t0, s1, b1, s0, b0]);
+        if (Math.hypot(pt[0] - pi[0], pt[2] - pi[2]) < 1 || Math.hypot(qt[0] - qi[0], qt[2] - qi[2]) < 1) continue;
+        const pr = lift(pt, r0), qr = lift(qt, r1), pn = lift(pi, r0), qn = lift(qi, r1);
+        // The rail: its outer side over the solid one, its top and its inner side.
+        put(drawn, pr, qr, qt, [s0, 1, s1, 1, s1, t1]); if (r0) put(drawn, pr, qt, pt, [s0, 1, s1, t1, s0, t0]);
+        put(drawn, pn, qn, qr, [s0, 1, s1, 1, s1, t1]); put(drawn, pn, qr, pr, [s0, 1, s1, t1, s0, t1]);
+        put(drawn, pi, qi, qn, [s0, t0, s1, t1, s1, 1]); if (r0) put(drawn, pi, qn, pn, [s0, t0, s1, 1, s0, 1]);
+      }
+      const after = (i + 1) % segments;
+      if (!ramps.on.has(after) || ramps.low[after] < rise1 - 1) rampEnd(g, rise1, !((!open || i + 1 < segments) && zones.gap[after]));
     }
     if (P.offroadWidth > 0) {
       // Planar mapping keeps grass/sand at a constant scale when a shoulder
@@ -988,6 +1188,24 @@ export function generateTrack(points, params = {}) {
     const u0 = previousDist / 900, u1 = dist / 900;
     deckSide(f.LO, g.LO, lower, mainOpen, u0, u1, true);
     deckSide(f.RO, g.RO, lower, mainOpen, u0, u1, false);
+    // Filled under a raised road (P.fillSides): its sides go on down to the ground, textured like
+    // the deck's side and solid, in place of pillars; not where another road passes under.
+    if (P.fillSides) for (const leftSide of [true, false]) {
+      const p = lower(leftSide ? f.LO : f.RO), q = lower(leftSide ? g.LO : g.RO);
+      const middle = [(p[0] + q[0]) / 2, 0, (p[2] + q[2]) / 2];
+      const groundAtPoint = (pt) => Math.min(pt[1], P.groundAt?.(pt[0], pt[2], pt[1]) ?? groundBelow);
+      const gp = groundAtPoint(p), gq = groundAtPoint(q);
+      if (p[1] - gp < 30 && q[1] - gq < 30) continue;
+      if (passesUnder(i, middle, Math.min(p[1], q[1]))) continue;
+      const pb = [p[0], gp, p[2]], qb = [q[0], gq, q[2]], hp = (p[1] - gp) / 600, hq = (q[1] - gq) / 600;
+      if (leftSide) {
+        tri(p, q, qb, 0x000C, 'foundation', [u0, 0, u1, 0, u1, hq]);
+        tri(p, qb, pb, 0x000C, 'foundation', [u0, 0, u1, hq, u0, hp]);
+      } else {
+        tri(p, qb, q, 0x000C, 'foundation', [u0, 0, u1, hq, u1, 0]);
+        tri(p, pb, qb, 0x000C, 'foundation', [u0, 0, u0, hp, u1, hq]);
+      }
+    }
     cutFace([junctions.down], lf, lg, rg, null, 'foundation', [0, u0, 0, u1, 1, u1]);
     cutFace([junctions.down], lf, rg, rf, null, 'foundation', [0, u0, 1, u1, 1, u0]);
     // Painted kerbs sit just above the shoulder, avoiding coincident faces.
@@ -1007,7 +1225,7 @@ export function generateTrack(points, params = {}) {
     }
     // A line painted along the middle (none on the start line or a boost panel): dashes 1200 long
     // every 2400, a solid line, or two lines side by side.
-    if (P.centreLine && P.centreLine !== 'none' && striped) {
+    if (P.centreLine && P.centreLine !== 'none' && striped && !onRamp) {
       const offsets = P.centreLine === 'double' ? [-70, 70] : [0], half = 35;
       const paint = (frame, across, along) => [frame.c[0] + frame.left[0] * across + frame.t[0] * along, frame.c[1] + across * (frame.tilt || 0) + 8, frame.c[2] + frame.left[1] * across + frame.t[1] * along];
       const pieces = [];
@@ -1040,7 +1258,7 @@ export function generateTrack(points, params = {}) {
         });
         // Nor through a shortcut passing under the road.
         const through = shortcuts.some((s) => s.frames.some((other) => other.c[1] < top + depth + 60 && Math.hypot(other.c[0] - center[0], other.c[2] - center[2]) < other.half + 300));
-        if (!blocked && !through) support(center, top);
+        if (!blocked && !through && !P.fillSides) support(center, top);
       }
     }
   }
@@ -1105,8 +1323,10 @@ export function generateTrack(points, params = {}) {
     }
   }
 
-  // The two ends of an open road: its deck cut across, seen from both sides.
-  if (open) for (const f of [frames[0], frames[n - 1]]) {
+  // The two ends of an open road: its deck cut across, seen from both sides. An end joined to the
+  // track (P.join: 'a' or 'ab') runs on into it and has none.
+  const joined = new Set(P.join === 'ab' ? [0, n - 1] : P.join === 'a' ? [0] : []);
+  if (open) for (const f of [frames[0], frames[n - 1]].filter((_, k) => !joined.has(k ? n - 1 : 0))) {
     const quad = [f.LO, f.RO, lower(f.RO), lower(f.LO)], width = Math.hypot(f.RO[0] - f.LO[0], f.RO[2] - f.LO[2]) / 900, h = depth / 600;
     const uv = [[0, 0], [width, 0], [width, h], [0, h]];
     for (const order of [[0, 1, 2], [0, 2, 3], [0, 2, 1], [0, 3, 2]]) face(...order.map((k) => quad[k]), 'foundation', order.flatMap((k) => uv[k]));
@@ -1198,7 +1418,18 @@ export function generateTrack(points, params = {}) {
   // Respawns every N checkpoints (placed slightly after the checkpoint so they are "behind" the next ones).
   cps.forEach((cp, ci) => {
     if (ci % P.respawnEvery !== 0) return;
-    const f = frames[cp._i];
+    // Not over a gap, on a ramp or too close before one to gather speed for the jump: back along the
+    // road, but not past the start line, which would count the lap again.
+    const free = (i) => {
+      if (zones.gap[i] || ramps.on.has(i) || (i > 0 && zones.gap[i - 1])) return false;
+      for (let k = 1; k * P.step <= RAMP_LENGTH + 2400; k++) if (zones.gap[(i + k) % segments]) return false;
+      return true;
+    };
+    let at = cp._i;
+    while (at > 0 && !free(at)) at--;
+    // No such place since the start: at least on whole road.
+    if (!free(at)) { at = cp._i; while (at > 0 && (zones.gap[at] || zones.gap[at - 1] || ramps.on.has(at))) at--; }
+    const f = frames[at];
     const j = make.JGPT([f.c[0], f.c[1] + 10, f.c[2]], [0, yaw(f.t[0], f.t[1]), 0]);
     j.id = kmp.JGPT.length;
     kmp.JGPT.push(j);
@@ -1252,6 +1483,7 @@ export function generateTrack(points, params = {}) {
     // Stay inside the checkpoint sector rather than exactly on its border,
     // where the game's float precision can classify the point as out of bounds.
     const pos = f.c.map((v, k) => v + (g.c[k] - v) * .1);
+    pos[1] += ramps.low[i] + (ramps.high[i] - ramps.low[i]) * .1;
     en.push({ ...make.ENPT(pos), width: Math.max(8, Math.round(f.half / 100)), _i: i });
     it.push({ ...make.ITPT([...pos]), width: Math.max(8, Math.round(f.half / 100)), _i: i });
   }
@@ -1289,12 +1521,14 @@ export function generateTrack(points, params = {}) {
     if (!Number.isFinite(box?.t) || !Number.isFinite(box?.offset)) continue;
     const t = ((box.t % 1) + 1) % 1, offset = Math.max(-.9, Math.min(.9, box.offset));
     const at = t * segments, i = Math.min(segments - 1, Math.floor(at)), blend = Math.min(1, at - i), f = frames[i], g = frames[(i + 1) % n];
+    if (zones.gap[i]) continue; // No box floating over a gap.
     const d = (offset < 0 ? f.hr : f.hl) * offset, e = (offset < 0 ? g.hr : g.hl) * offset;
     // On the road, like Luigi Circuit's, Bowser's Castle's and most of the game's: the game itself
     // floats the box above its position (an extra 60, as on a few tracks, left them too high).
     const a = [f.c[0] + f.left[0] * d, f.c[1] + d * (f.tilt || 0) + ITEM_BOX_HEIGHT, f.c[2] + f.left[1] * d];
     const b = [g.c[0] + g.left[0] * e, g.c[1] + e * (g.tilt || 0) + ITEM_BOX_HEIGHT, g.c[2] + g.left[1] * e];
     const pos = a.map((v, k) => v + (b[k] - v) * blend);
+    pos[1] += ramps.low[i] + (ramps.high[i] - ramps.low[i]) * blend;
     kmp.GOBJ.push(make.GOBJ(0x65, pos)); itemBoxes.push({ t, offset, pos });
   }
 
@@ -1330,7 +1564,7 @@ export function generateTrack(points, params = {}) {
     verts: Float32Array.from(verts),
     flags: Uint16Array.from(flags),
     kmp,
-    model: { tris: model, materials: usedMaterials(trackMaterials(P), model, street) },
+    model: { tris: model, materials: usedMaterials(materials, model, street) },
     lamps: lamps.count,
     boosts: [...boost].map((i) => ({ t: i / n, pos: [...frames[i].c], yaw: yaw(...frames[i].t) })),
     itemBoxes,

@@ -137,10 +137,13 @@ try {
   await page.mouse.move(...centre);
   for (let i = 0; i < 12; i++) { await page.mouse.wheel({ deltaY: -240 }); await sleep(60); }
   await sleep(800);
-  await page.mouse.move(centre[0] - 120, centre[1] + 20);
-  await page.mouse.down();
-  for (let i = 0; i < 40; i++) await page.mouse.move(centre[0] - 120 + i * 6, centre[1] + 20 + Math.sin(i / 4) * 12);
-  await page.mouse.up();
+  // On the sand beside the lake: with the textures shown, a hill under the water would not show.
+  for (let pass = 0; pass < 3; pass++) {
+    await page.mouse.move(centre[0] + 300, centre[1] + 40);
+    await page.mouse.down();
+    for (let i = 0; i < 30; i++) await page.mouse.move(centre[0] + 300 + i * 3, centre[1] + 40 + i * 4);
+    await page.mouse.up();
+  }
   await shot("sculpt.png");
   await button("Apply");
   await page.waitForSelector('[role="alertdialog"]', { timeout: 60000 });

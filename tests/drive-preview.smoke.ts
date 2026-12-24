@@ -5,6 +5,7 @@
 // bun run tests/drive-preview.smoke.ts            (SHOT=<prefix> saves screenshots)
 // MKWII_GAME_DIR=<game>/files bun run tests/drive-preview.smoke.ts
 import puppeteer from "puppeteer-core";
+import { answerGeneratorFiles } from "./generator-files-answer";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,6 +113,7 @@ try {
     await page.evaluate(() => { (window as any).app.cmd("newTrack", true); });
     const dialogButton = (text: string) => page.evaluate((t: string) => { ([...document.querySelectorAll("[role=dialog] button")].find((b) => b.textContent?.includes(t)) as HTMLElement)?.click(); }, text);
     await page.waitForFunction(() => [...document.querySelectorAll("[role=dialog] button")].some((b) => b.textContent?.includes("Generate track")), { timeout: 30000 });
+    await answerGeneratorFiles(page);
     await dialogButton("Generate track");
     await page.waitForFunction(() => [...document.querySelectorAll("[role=dialog] button")].some((b) => b.textContent?.includes("Start editing")), { timeout: 240000 });
     // The Track created window drives the new track straight away.

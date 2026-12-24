@@ -267,8 +267,8 @@ function parseMaterial(r, o, name, version) {
       edgeLod: r.u8(l + 0x31) !== 0,
     });
   }
-  // Texture SRT block (version 10/11 layout): flags, matrix mode, 8 x SRT, 8 x effect matrices.
-  const srtBase = o + (version >= 10 ? 0x1A8 : 0x1A0);
+  // Texture SRT block (4 bytes earlier before version 10): flags, matrix mode, 8 x SRT, 8 x effect matrices.
+  const srtBase = o + (version >= 10 ? 0x1A8 : 0x1A4);
   const srtFlags = r.u32(srtBase), texMtxMode = r.u32(srtBase + 4);
   const srt = [];
   for (let i = 0; i < 8; i++) {
@@ -690,9 +690,11 @@ export function transformBRRESParts(data, modelName, jobs, { center, translation
 // ---------------------------------------------------------------------------------------
 // Textures
 
+// Version 2 (in some of the game's object models) has two section offsets, versions 1 and 3 one: its
+// fields come 4 bytes later.
+export const textureShift = (version) => (version === 2 ? 4 : 0);
 function parseTEX0(r, o, name) {
-  // Version 2 (in some of the game's object models) has two section offsets, version 3 one.
-  const shift = [1, 2].includes(r.u32(o + 8)) ? 4 : 0;
+  const shift = textureShift(r.u32(o + 8));
   return {
     name,
     offset: o,

@@ -2,6 +2,7 @@
 // while an existing document is dirty. Generated archives are checked, without running the game.
 // Usage: bun run tests/cups-replace.smoke.ts [screenshot.png]
 import puppeteer from "puppeteer-core";
+import { answerGeneratorFiles } from "./generator-files-answer";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -79,6 +80,7 @@ try {
   await clickText(`${row} button`, "Replace");
   await clickText('[role="menuitem"]', "Create a new track…");
   await page.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
+  await answerGeneratorFiles(page);
   await clickText('[role="dialog"] button', "Generate track");
   await page.waitForFunction(() => document.querySelector('[data-slot="farm_course"]')?.textContent?.includes("New Mushroom Cup - Track 2") && document.querySelector('[data-slot="farm_course"]')?.textContent?.includes("ready to use"), { timeout: 60000 });
   check(saves === 0 && existsSync(generated), "the new track is assigned directly to its cup position without a Save as dialog");

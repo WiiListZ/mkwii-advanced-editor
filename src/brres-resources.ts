@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { wszstPath } from "./chr0-import.ts";
+import { clashingNames, separateNames } from "../web/js/formats/brres-version.js";
 
 export type BRRESChange = { folder: string; name: string; data: Uint8Array | null };
 
@@ -43,6 +44,10 @@ function checkResources(brres: Uint8Array, changes: BRRESChange[]) {
 
 export async function changeBRRESResources(brres: Uint8Array, changes: BRRESChange[]) {
   if (!changes.length) return brres;
+  // Two textures named alike but for capitals would be one file on Windows.
+  const rename = clashingNames(brres);
+  brres = separateNames(brres, rename);
+  changes = changes.map((change) => ({ ...change, name: (change.folder === "Textures(NW4R)" ? rename.TEX0 : change.folder === "Palettes(NW4R)" ? rename.PLT0 : null)?.get(change.name) ?? change.name }));
   const exe = wszstPath();
   if (!exe) throw new Error("Changing BRRES resources requires the included Wiimm tools");
   const dir = await mkdtemp(join(tmpdir(), "mkwii-brres-"));
@@ -73,7 +78,9 @@ export async function changeBRRESResources(brres: Uint8Array, changes: BRRESChan
     await run("CREATE", "--brres", extracted, "--dest", output);
     const result = new Uint8Array(await readFile(output));
     checkResources(result, changes);
-    return result;
+    // Back to the names they had, which the editor goes on using.
+    const back = (names: Map<string, string>) => new Map([...names].map(([from, to]) => [to, from]));
+    return separateNames(result, { TEX0: back(rename.TEX0), PLT0: back(rename.PLT0) }) as Uint8Array;
   } finally {
     if (resolve(dir).startsWith(resolve(tmpdir()) + sep)) await rm(dir, { recursive: true, force: true });
   }

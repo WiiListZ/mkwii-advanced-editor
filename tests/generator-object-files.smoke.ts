@@ -1,6 +1,7 @@
 // A generated track carries the files its objects need (itembox.brres for the item boxes), copied
-// from the game's tracks, so the game does not stop on an error when it loads them. Workspace: a
-// temporary folder with one track of the game (MKWII_GAME_DIR).
+// from the game's tracks, so the game does not stop on an error when it loads them. No game folder is
+// set at first: the generator asks for it, and it is chosen there (a temporary folder with one track
+// of the game, MKWII_GAME_DIR).
 import puppeteer from "puppeteer-core";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,10 +28,18 @@ try {
   await page.setViewport({ width: 1400, height: 1000 });
   await page.goto(`http://127.0.0.1:${port}/?t=generator-objects`, { waitUntil: "networkidle0" });
   await page.waitForFunction(() => !!(window as any).app?.viewport);
-  if (!(await page.evaluate((root) => (window as any).app.setWorkspace(root), join(temp, "files")))) throw new Error("Workspace rejected");
+  // The folder picker answers with the temporary game folder.
+  await page.setRequestInterception(true);
+  page.on("request", (request) => {
+    if (request.url().includes("/api/folder-dialog")) void request.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ path: join(temp, "files") }) });
+    else void request.continue();
+  });
   await page.evaluate(() => { void (window as any).app.newTrack({ inPlace: true }); });
   await page.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent?.includes("Generate track") && !(b as HTMLButtonElement).disabled), { timeout: 30000 });
   await page.evaluate(() => ([...document.querySelectorAll("button")].find((b) => b.textContent?.includes("Generate track")) as HTMLElement).click());
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="alertdialog"]')].some((d) => d.textContent?.includes("The track needs files from the game") && d.textContent.includes("itembox.brres")), { timeout: 120000 });
+  check(await page.evaluate(() => !(window as any).app.busy), "without a game folder, the generator asks for it, with the busy screen out of the way");
+  await page.evaluate(() => ([...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => b.textContent?.startsWith("Choose the game folder")))!.click());
   await page.waitForFunction(() => (window as any).app.doc.fileName === "New Track.szs" && !(window as any).app.busy, { timeout: 120000 });
   const state = await page.evaluate(() => {
     const app = (window as any).app, list = (node: any, prefix = ""): string[] => (node.children || []).flatMap((c: any) => c.children ? list(c, `${prefix}${c.name}/`) : [`${prefix}${c.name}`]);
@@ -42,7 +51,8 @@ try {
     };
   });
   check(state.boxes > 0, `the generated track has item boxes (${state.boxes})`);
-  check(state.files.includes("itembox.brres"), "itembox.brres is in the generated SZS");
+  check(state.files.includes("itembox.brres"), "itembox.brres is in the generated SZS, copied from the folder chosen there");
+  check(await page.evaluate(() => (window as any).app.settings.workspace), "the chosen folder is the game folder from then on");
   await new Promise((r) => setTimeout(r, 1500)); // the check runs shortly after a change
   const issues: string[] = await page.evaluate(() => ((window as any).app.issues || []).map((i: any) => i.msg));
   check(!issues.some((m) => /itembox\.brres/.test(m)), "Check no longer reports itembox.brres as missing");

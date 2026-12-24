@@ -28,7 +28,8 @@ function TextureSample({ texture, label, small = false }: { texture?: PreviewTex
       frame = requestAnimationFrame(tick); return () => { cancelAnimationFrame(frame); renderer.dispose(); };
     }
     const pattern = ctx.createPattern(texture.bitmap, "repeat")!;
-    ctx.save(); ctx.setTransform(size / (texture.width * texture.uvScale[0]), 0, 0, -size / (texture.height * texture.uvScale[1]), 0, size / texture.uvScale[1]);
+    // Upright, as on the road seen in the driving direction (V goes up from the picture's bottom).
+    ctx.save(); ctx.setTransform(size / (texture.width * texture.uvScale[0]), 0, 0, size / (texture.height * texture.uvScale[1]), 0, size - size / texture.uvScale[1]);
     ctx.fillStyle = pattern; ctx.fillRect(0, texture.height * (1 - texture.uvScale[1]), texture.width * texture.uvScale[0], texture.height * texture.uvScale[1]); ctx.restore();
   }, [texture]);
   return <canvas ref={canvas} width={96} height={96} role="img" aria-label={`${label} texture preview`} data-texture-source={texture?.source || "loading"} className={small ? "size-8 rounded border" : "size-16 shrink-0 rounded border"} style={{ background: "repeating-conic-gradient(#303030 0% 25%, #454545 0% 50%) 0 / 12px 12px" }} />;
@@ -46,7 +47,10 @@ export function TrackStylePicker({ params, change, textures }: { params: any; ch
   </div>;
 }
 
-export function TrackTextures({ params, change, busy, textures }: { params: any; change: (key: string, value: any) => void; busy: (value: boolean) => void; textures: PreviewTextures }) {
+// `focus`: the surface to show first, asked for from elsewhere in the window (`seen` forgets it).
+export function TrackTextures({ params, change, busy, textures, focus, seen }: { params: any; change: (key: string, value: any) => void; busy: (value: boolean) => void; textures: PreviewTextures; focus?: string | null; seen?: () => void }) {
+  const cards = React.useRef<Record<string, HTMLDivElement | null>>({});
+  React.useEffect(() => { if (focus) { cards.current[focus]?.scrollIntoView({ block: "start" }); seen?.(); } }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
   const [loading, setLoading] = React.useState<string | null>(null), [error, setError] = React.useState("");
   const alive = React.useRef(true);
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -82,7 +86,7 @@ export function TrackTextures({ params, change, busy, textures }: { params: any;
     {error && <p role="alert" className="m-0 text-xs text-destructive">{error}</p>}
     {Object.entries(MATERIAL_ROLES).map(([role, entry]: any) => {
       const value = params.textures?.[role], tile = textures[role];
-      return <div key={role} className="flex flex-col gap-2 rounded-md border p-2.5">
+      return <div key={role} data-texture-role={role} ref={(e) => { cards.current[role] = e; }} className="flex flex-col gap-2 rounded-md border p-2.5">
         <div className="flex items-center gap-2"><TextureSample texture={tile} label={entry.label} /><span className="min-w-0 flex-1 text-xs font-medium">{entry.label}<span className="block truncate font-normal text-muted-foreground">{tile ? `${tile.native ? "Game material · Animated" : tile.source === "game" ? "Game texture" : tile.source === "custom" ? value?.name || "Custom image" : "Editor texture"} · ${tile.width} × ${tile.height}` : "Loading texture…"}</span></span>
           <Hint title="Reset texture" text="Use the selected style's texture and its original scale."><span className="inline-flex"><Button size="icon-sm" variant="ghost" disabled={!value || !!loading} aria-label={`Reset ${entry.label} texture`} onClick={() => update(role, undefined)}><RotateCcw /></Button></span></Hint>
         </div>

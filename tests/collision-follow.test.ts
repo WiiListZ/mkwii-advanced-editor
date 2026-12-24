@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { followModelChange, modelMovement, modelTriangles } from "../web/js/editor/collision-follow.js";
-import { readSculptModel, sculptPositions, writeSculptModel } from "../web/js/editor/model-sculpt.js";
+import { liftTrackPoints, readSculptModel, sculptPositions, writeSculptModel } from "../web/js/editor/model-sculpt.js";
 import { buildKCL, parseKCL } from "../web/js/formats/kcl.js";
 import { findFile, parseU8 } from "../web/js/formats/u8.js";
 import { yaz0Decompress } from "../web/js/formats/yaz0.js";
@@ -122,3 +122,28 @@ test.skipIf(!process.env.MKWII_GAME_DIR || !existsSync(track))("on a track of th
   expect(errors[Math.floor(errors.length * .9)]).toBeLessThan(20);
   expect(parseKCL(buildKCL(next.verts, next.flags)).count).toBeGreaterThan(kcl.count * .99);
 }, 60000);
+
+test("routes, objects and starts on the sculpted ground go up with it; cameras and far points stay", () => {
+  const from = ground(4000, 8), to = from.slice();
+  // A hill raised by 600 over the middle of the square.
+  for (let i = 0; i < to.length; i += 3) to[i + 1] += Math.max(0, 600 - Math.hypot(to[i] - 2000, to[i + 2] - 2000) * .6);
+  const kmp: any = {
+    KTPT: [{ pos: [2000, 0, 2000] }],
+    ENPT: [{ points: [{ pos: [2000, 20, 2000] }, { pos: [9000, 0, 9000] }] }],
+    ITPT: [{ points: [{ pos: [2000, 3000, 2000] }] }], // far above: out of reach
+    GOBJ: [{ pos: [2500, 0, 2000] }],
+    POTI: [{ points: [{ pos: [2000, 0, 1500] }] }],
+    CAME: [{ pos: [2000, 50, 2000] }],
+  };
+  const moved = liftTrackPoints(kmp, modelMovement(from, to));
+  expect(moved).toEqual({ KTPT: 1, ENPT: 1, GOBJ: 1, POTI: 1 });
+  expect(kmp.KTPT[0].pos[1]).toBeCloseTo(600, 0);
+  expect(kmp.ENPT[0].points[0].pos[1]).toBeCloseTo(620, 0);
+  expect(kmp.ENPT[0].points[1].pos).toEqual([9000, 0, 9000]);
+  expect(kmp.ITPT[0].points[0].pos[1]).toBe(3000);
+  expect(kmp.GOBJ[0].pos[1]).toBeGreaterThan(250);
+  expect(kmp.GOBJ[0].pos[1]).toBeLessThan(600);
+  expect(kmp.CAME[0].pos[1]).toBe(50);
+  // Nothing reshaped: nothing moves.
+  expect(liftTrackPoints(kmp, modelMovement(from, from.slice()))).toEqual({});
+});

@@ -1,5 +1,6 @@
 // Real pages and disk writes: two track editors must never share a document or Undo history.
 import puppeteer, { type Page } from "puppeteer-core";
+import { answerGeneratorFiles } from "./generator-files-answer";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -103,6 +104,7 @@ try {
   check(await x(b) === 275 && await b.evaluate(() => (window as any).app.doc.dirty), "cancelling the generator preserves the current track and unsaved work");
   await b.evaluate(() => { void (window as any).app.cmd("newTrack"); });
   await b.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
+  await answerGeneratorFiles(b);
   await b.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === "Generate track")!.click());
   const generatedTarget = await browser.waitForTarget((t) => !!new URL(t.url() || "about:blank").searchParams.get("document"));
   const generated = (await generatedTarget.page())!;

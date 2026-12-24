@@ -1,5 +1,6 @@
 // Real generator controls, imported image, new editor window and SZS save/reopen.
 import puppeteer from "puppeteer-core";
+import { answerGeneratorFiles } from "./generator-files-answer";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -97,6 +98,7 @@ try {
   await page.screenshot({ path: ".cache/generator-custom-textures.png" });
   check(true, "a personal image is imported and previewed for the road");
   const generatedTarget = browser.waitForTarget((t) => !!new URL(t.url() || "about:blank").searchParams.get("document"));
+  await answerGeneratorFiles(page);
   await page.evaluate(() => { ([...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === "Generate track") as HTMLElement).click(); });
   const editor = (await (await generatedTarget).page())!;
   editor.on("pageerror", (e) => errors.push(e.message));

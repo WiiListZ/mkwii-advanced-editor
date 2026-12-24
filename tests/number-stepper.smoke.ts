@@ -3,6 +3,7 @@
 // Checked on the track generator's boxes and on the Inspector's position.
 // Usage: bun run scripts/build-frontend.ts && bun run tests/number-stepper.smoke.ts [screenshot-dir]
 import puppeteer from "puppeteer-core";
+import { answerGeneratorFiles } from "./generator-files-answer";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -97,6 +98,7 @@ try {
   check(await value(slope) === 24, "the wheel does not change a box without the focus");
   await page.screenshot({ path: join(out, "number-stepper-generator.png") });
   // The Inspector's position: arrows on X, Y and Z.
+  await answerGeneratorFiles(page);
   await page.evaluate(() => ([...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((b) => b.textContent?.trim() === "Generate track"))!.click());
   await page.waitForFunction(() => [...document.querySelectorAll('[role=dialog] button, [role=alertdialog] button')].some((b) => b.textContent?.includes("Start editing")), { timeout: 180000 });
   await page.evaluate(() => ([...document.querySelectorAll<HTMLElement>('[role=dialog] button, [role=alertdialog] button')].find((b) => b.textContent?.includes("Start editing")))!.click());

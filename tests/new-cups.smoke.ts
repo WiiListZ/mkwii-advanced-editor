@@ -2,6 +2,7 @@
 // with and without a backup. The synthetic track checks packaging, without running the game.
 // Usage: bun run tests/new-cups.smoke.ts [screenshot-directory]
 import puppeteer from "puppeteer-core";
+import { answerGeneratorFiles } from "./generator-files-answer";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -115,6 +116,7 @@ try {
       if (backup && i === 0) {
         await clickText('[role="menuitem"]', "New custom track (draw it)…");
         await page.waitForFunction(() => !!document.querySelector("[data-track-generator]"));
+        await answerGeneratorFiles(page);
         await clickText('[role="dialog"] button', "Generate track");
       } else await clickText('[role="menuitem"]', "Track file (.szs, .wbz…)…");
       await page.waitForFunction((i) => document.querySelector(`[data-pack-track="${i}"]`)?.textContent?.includes("ready to use"), {}, i);

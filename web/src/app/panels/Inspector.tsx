@@ -719,7 +719,7 @@ function ModelInspector() {
           {chosen && <TextureThumbnail texture={chosen} />}
           <Button size="sm" disabled={!supported || !modelBytes} onClick={() => dialogs.open("textureEditor", { name: texture })}><Paintbrush /> Edit texture…</Button>
           <Button size="sm" variant="secondary" disabled={!supported} onClick={() => ed.replaceSelectedTexture(texture)}><ImagePlus /> Replace entire texture with PNG or GIF…</Button>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">Replacing fits the PNG to this texture. All model parts sharing it will change.</p>
+          <p className="text-[11px] leading-relaxed text-muted-foreground">A picture larger than the texture makes it grow, up to 1024 × 1024. All model parts sharing it will change.</p>
         </> : <p className="text-xs text-muted-foreground">This model part has no texture layer.</p>}
       </div>
     </div>

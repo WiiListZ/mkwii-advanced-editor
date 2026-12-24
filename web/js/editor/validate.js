@@ -1,7 +1,8 @@
 // Track validator: finds problems that crash the game or break races, with quick fixes where possible.
 
 import { parseBRRES } from '../formats/brres.js';
-import { findFile } from '../formats/u8.js';
+import { GAME_VERSIONS, KIND_NAMES, oldResources, upgradeBRRES } from '../formats/brres-version.js';
+import { findFile, listFiles } from '../formats/u8.js';
 import { cameraRouteIssues } from '../formats/kmp.js';
 import { missingRequiredSettings, objectNeedsRoute, routeRequired } from '../data/route-objects.js';
 import { OBJECT_FILES } from '../data/object-files.js';
@@ -41,6 +42,22 @@ function trackModelAnimationIssues(szs) {
   return out;
 }
 
+// Models and animations saved in a version for other games (BrawlCrate can write several): the game
+// crashes while it loads the track. Cached per buffer, with the converted file (null if it cannot be).
+const versionCache = new WeakMap();
+export function oldVersionFiles(szs) {
+  if (!szs) return [];
+  return listFiles(szs).filter(({ node }) => node.data).flatMap(({ path, node }) => {
+    let found = versionCache.get(node.data);
+    if (!found) {
+      found = { old: oldResources(node.data), data: null, why: '' };
+      if (found.old.length) try { found.data = upgradeBRRES(node.data); } catch (e) { found.why = e.message; }
+      versionCache.set(node.data, found);
+    }
+    return found.old.length ? [{ path, name: node.name, node, ...found }] : [];
+  });
+}
+
 export function validate(doc, ops, objectNames) {
   const k = doc.kmp;
   const issues = [];
@@ -53,6 +70,12 @@ export function validate(doc, ops, objectNames) {
   const scene = /(_demo|_mission)(_d)?\.(szs|kmp|wlz|wbz|wu8)$/i.test(doc.fileName || '');
   const race = !arena && !scene;
   for (const [level, msg, crashes] of trackModelAnimationIssues(doc.szs)) add(level, msg, null, null, !!crashes);
+
+  for (const { path, name, old, data, why } of oldVersionFiles(doc.szs)) {
+    const list = old.slice(0, 3).map((r) => `${KIND_NAMES[r.kind]} "${r.name}" (version ${r.version}, the game reads ${GAME_VERSIONS[r.kind]})`).join(', ');
+    crash(`${name} was saved in a version for other games: ${list}${old.length > 3 ? ` and ${old.length - 3} more` : ''}. Mario Kart Wii crashes while loading the track.${data ? ' Saving the track converts it too.' : ` ${why}`}`, null,
+      data ? { label: 'Convert for Mario Kart Wii', run: () => doc.changeArchiveFile(`Convert ${name} for the game`, path, data) } : null);
+  }
 
   // Stage info
   const st = k.STGI[0];

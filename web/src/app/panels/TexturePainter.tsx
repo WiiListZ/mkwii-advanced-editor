@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Eraser, ImagePlus, Layers, Move, Paintbrush, Pipette, Redo2, Save, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { Eraser, ImagePlus, Layers, Move, Paintbrush, Pipette, Redo2, Save, Scaling, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { api, FILTERS } from "../../../js/api.js";
@@ -328,6 +328,14 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
       img.src = url;
       await img.decode();
       if (mode === "replace") {
+        const grown = staged && !decode ? await editor.grownTexture(bytes, name, img, img.naturalWidth, img.naturalHeight) : null;
+        if (grown) {
+          URL.revokeObjectURL(url);
+          if (staged!.save(grown.data) === false) return;
+          history.reset(); onDirtyChange?.(false); setOverlay(null);
+          toast.success(`${name} is now ${grown.width} × ${grown.height}`, { description: `The picture (${img.naturalWidth} × ${img.naturalHeight}) was larger than the texture (${source.width} × ${source.height}), so the texture took a size close to it. Ctrl+Z in the editor brings back the old one.` });
+          return;
+        }
         ctx.clearRect(0, 0, source.width, source.height);
         ctx.drawImage(img, 0, 0, source.width, source.height);
         URL.revokeObjectURL(url);
@@ -414,39 +422,42 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
 
   return (
     <div data-texture-painter className={tall ? "flex min-h-0 flex-1 flex-col gap-2.5" : "space-y-3 rounded-md border bg-muted/20 p-2.5"}>
-      <div className="flex items-center gap-2">
-        <Paintbrush className="size-4 text-primary" />
-        <span className="text-xs font-semibold">Edit texture</span>
+      {/* What is done to the whole texture, apart from the tools that draw on it. */}
+      <div role="group" aria-label="Whole texture" className="flex flex-wrap items-center gap-1 border-b pb-2.5">
+        <span className="w-14 shrink-0 text-[11px] text-muted-foreground">Texture</span>
+        <Button size="sm" variant="secondary" title="Put a picture in place of the whole texture" onClick={() => loadPNG("replace")}><ImagePlus /> Replace PNG or GIF…</Button>
+        <Button size="sm" variant="secondary" title="Put a picture over the texture, to move and resize" onClick={() => loadPNG("overlay")}><Layers /> Overlay PNG…</Button>
+        {staged && !decode && <Button size="sm" variant="secondary" disabled={dirty} title={dirty ? "Save or discard the strokes first" : "Change the format, the size or the mipmaps, or use an image of any size"}
+          onClick={async () => { const next = await dialogs.open("textureFormat", { brres: savedBytes, name }) as Uint8Array | null; if (next) staged.save(next); }}><Scaling /> Format and size…</Button>}
         <span className="ml-auto text-[11px] text-muted-foreground">{source.width} × {source.height} · {TEXTURE_FORMATS[source.format] || source.format}</span>
       </div>
-      <div role="toolbar" aria-label="Texture tools" className="flex flex-wrap gap-1">
-        <Button size="sm" variant={!eraser && !picking && !moving ? "default" : "secondary"} aria-pressed={!eraser && !picking && !moving} onClick={() => { setEraser(false); setPicking(false); setMoving(false); }}><Paintbrush /> Paint</Button>
-        <Button size="sm" variant={eraser ? "default" : "secondary"} aria-pressed={eraser} onClick={() => { setEraser(true); setPicking(false); setMoving(false); }}><Eraser /> Eraser</Button>
-        <Button size="sm" variant={picking ? "default" : "secondary"} aria-pressed={picking} title="Click a pixel to use its color" onClick={() => { setPicking(true); setEraser(false); setMoving(false); }}><Pipette /> Pick color</Button>
-        {overlay && <Button size="sm" variant={moving ? "default" : "secondary"} aria-pressed={moving} title="Select the overlay PNG to move or resize it" onClick={() => { setMoving(true); setEraser(false); setPicking(false); }}><Move /> Move overlay</Button>}
-        {overlay && <Button size="sm" variant="secondary" title="Delete the PNG overlay and restore the texture underneath" onClick={removeOverlay}><Trash2 /> Delete overlay</Button>}
-        <Button size="sm" variant="secondary" onClick={() => loadPNG("replace")}><ImagePlus /> Replace PNG or GIF…</Button>
-        {staged && !decode && <Button size="sm" variant="secondary" disabled={dirty} title={dirty ? "Save or discard the strokes first" : "Change the format, the size or the mipmaps, or use an image of any size"}
-          onClick={async () => { const next = await dialogs.open("textureFormat", { brres: savedBytes, name }) as Uint8Array | null; if (next) staged.save(next); }}>Format and size…</Button>}
-        <Button size="sm" variant="secondary" onClick={() => loadPNG("overlay")}><ImagePlus /> Overlay PNG…</Button>
-      </div>
-      <label className="flex items-center gap-2 text-[11px] text-muted-foreground">Color
-        <input aria-label="Brush color" type="color" value={color} onChange={(e) => { setColor(e.target.value); setEraser(false); setPicking(false); setMoving(false); }} className="size-7 cursor-pointer rounded border bg-transparent" />
-        <span className="font-mono text-foreground">{color.toUpperCase()}</span>
-      </label>
-      <div className="flex items-center gap-2">
-        <label htmlFor={`brush-size-${name}`} className="w-14 shrink-0 text-[11px] text-muted-foreground">Brush</label>
-        <input id={`brush-size-${name}`} aria-label="Brush size" type="range" min="1" max={Math.min(128, Math.max(source.width, source.height))} value={size} onChange={(e) => setSize(Number(e.target.value))} onPointerUp={(e) => editor.setSetting("textureBrushSize", Number(e.currentTarget.value))} onKeyUp={(e) => editor.setSetting("textureBrushSize", Number(e.currentTarget.value))} className="min-w-0 flex-1 accent-primary" />
-        <span className="w-10 text-right text-[11px] tabular-nums">{size} px</span>
-      </div>
       {overlay && (
-        <div className="flex flex-wrap items-center gap-1 rounded border px-2 py-1.5 text-[11px] text-muted-foreground">
-          <Layers className="size-3.5" />
-          <span className="mr-auto">Overlay PNG · {Math.round(overlay.w)} × {Math.round(overlay.h)} at {Math.round(overlay.x)}, {Math.round(overlay.y)}</span>
-          <Button size="sm" variant="ghost" onClick={fitOverlay} title="Stretch the overlay over the whole texture">Fit to texture</Button>
-          <Button size="sm" variant="ghost" onClick={mergeOverlay} title="Make the overlay part of the texture (it can no longer be moved)">Merge</Button>
+        <div className="flex flex-wrap items-center gap-1 border-b pb-2.5 text-[11px] text-muted-foreground">
+          <span className="w-14 shrink-0">Overlay</span>
+          <Button size="sm" variant={moving ? "default" : "secondary"} aria-pressed={moving} title="Select the overlay PNG to move or resize it" onClick={() => { setMoving(true); setEraser(false); setPicking(false); }}><Move /> Move overlay</Button>
+          <Button size="sm" variant="secondary" onClick={fitOverlay} title="Stretch the overlay over the whole texture">Fit to texture</Button>
+          <Button size="sm" variant="secondary" onClick={mergeOverlay} title="Make the overlay part of the texture (it can no longer be moved)">Merge</Button>
+          <Button size="sm" variant="secondary" title="Delete the PNG overlay and restore the texture underneath" onClick={removeOverlay}><Trash2 /> Delete overlay</Button>
+          <span className="ml-auto">Overlay PNG · {Math.round(overlay.w)} × {Math.round(overlay.h)} at {Math.round(overlay.x)}, {Math.round(overlay.y)}</span>
         </div>
       )}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div role="toolbar" aria-label="Drawing tools" className="flex flex-wrap items-center gap-1">
+          <span className="w-14 shrink-0 text-[11px] text-muted-foreground">Draw</span>
+          <Button size="sm" variant={!eraser && !picking && !moving ? "default" : "secondary"} aria-pressed={!eraser && !picking && !moving} onClick={() => { setEraser(false); setPicking(false); setMoving(false); }}><Paintbrush /> Paint</Button>
+          <Button size="sm" variant={eraser ? "default" : "secondary"} aria-pressed={eraser} onClick={() => { setEraser(true); setPicking(false); setMoving(false); }}><Eraser /> Eraser</Button>
+          <Button size="sm" variant={picking ? "default" : "secondary"} aria-pressed={picking} title="Click a pixel to use its color" onClick={() => { setPicking(true); setEraser(false); setMoving(false); }}><Pipette /> Pick color</Button>
+        </div>
+        <label className="flex items-center gap-2 text-[11px] text-muted-foreground">Color
+          <input aria-label="Brush color" type="color" value={color} onChange={(e) => { setColor(e.target.value); setEraser(false); setPicking(false); setMoving(false); }} className="size-7 cursor-pointer rounded border bg-transparent" />
+          <span className="font-mono text-foreground">{color.toUpperCase()}</span>
+        </label>
+        <div className="flex min-w-[220px] flex-1 items-center gap-2">
+          <label htmlFor={`brush-size-${name}`} className="shrink-0 text-[11px] text-muted-foreground">Brush</label>
+          <input id={`brush-size-${name}`} aria-label="Brush size" type="range" min="1" max={Math.min(128, Math.max(source.width, source.height))} value={size} onChange={(e) => setSize(Number(e.target.value))} onPointerUp={(e) => editor.setSetting("textureBrushSize", Number(e.currentTarget.value))} onKeyUp={(e) => editor.setSetting("textureBrushSize", Number(e.currentTarget.value))} className="min-w-0 flex-1 accent-primary" />
+          <span className="w-10 text-right text-[11px] tabular-nums">{size} px</span>
+        </div>
+      </div>
       <div className="flex items-center gap-1 border-t pt-2">
         {staged ? <>
           <Button size="sm" variant="ghost" disabled={!history.canUndo} onClick={history.undo} title="Undo the last stroke (Ctrl+Z)"><Undo2 /> Undo</Button>
@@ -512,7 +523,7 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
         </div>
       </div>
       <div className="flex items-start gap-3 text-[11px] leading-relaxed text-muted-foreground">
-        <p className="m-0 flex-1">{staged ? "Strokes stay in this window until Save texture applies them (Undo and Redo step through them); closing with unsaved strokes asks first." : onCommit ? "Paint updates the 3D object after each stroke." : "Paint updates the 3D model as you draw."} Overlay PNG places the PNG over the texture: with Move overlay, drag it to move it and drag the handles to resize it (corners keep the proportions, Shift resizes freely), whenever you want. Merge makes it part of the texture. Replace PNG replaces all the pixels, stretched to the texture. Eraser brings back the original pixels under the brush. Wheel zooms, right-drag moves around.{staged ? "" : " Save the SZS (Ctrl+S) to keep the changes."}</p>
+        <p className="m-0 flex-1">{staged ? "Strokes stay in this window until Save texture applies them (Undo and Redo step through them); closing with unsaved strokes asks first." : onCommit ? "Paint updates the 3D object after each stroke." : "Paint updates the 3D model as you draw."} Overlay PNG places the PNG over the texture: with Move overlay, drag it to move it and drag the handles to resize it (corners keep the proportions, Shift resizes freely), whenever you want. Merge makes it part of the texture. Replace PNG replaces all the pixels; a picture larger than the texture makes it grow to a size close to the picture's. Eraser brings back the original pixels under the brush. Wheel zooms, right-drag moves around.{staged ? "" : " Save the SZS (Ctrl+S) to keep the changes."}</p>
         <span className="shrink-0">Pixel <span ref={pixelReadout} className="tabular-nums">–</span></span>
       </div>
       {staged && saveAtBottom && <div className="flex shrink-0 items-center justify-end gap-2 border-t pt-2" data-texture-save-bar>

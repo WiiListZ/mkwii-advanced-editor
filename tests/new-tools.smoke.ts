@@ -306,12 +306,14 @@ try {
 
   // Sculpt: a stroke lifts the model; Apply writes it and the collision.
   // Opened from the Track tab; the collision follows when asked to, in the same Undo step.
-  const original = await page.evaluate(() => { const d = (window as any).app.doc; return { steps: d.undoStack.length, kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0) }; });
+  const original = await page.evaluate(() => { const d = (window as any).app.doc; return { steps: d.undoStack.length, kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0), route: d.kmp.ENPT.flatMap((g: any) => g.points).reduce((s: number, p: any) => s + p.pos[1], 0) }; });
   await page.click('[data-outliner] [aria-label="Sculpt the track model"]');
   await page.waitForSelector("[data-sculpt] canvas");
   await page.waitForFunction(() => !document.querySelector('[role="dialog"]')?.getAnimations({ subtree: true }).some((a) => a.playState === "running"));
   await new Promise((done) => setTimeout(done, 500));
   if (shot) await page.screenshot({ path: `${shot}-sculpt.png` });
+  if (await page.$eval("[data-sculpt]", (el: any) => el.dataset.textured) !== "true") throw new Error("Sculpting shows the model without its textures");
+  if (await page.$eval("[data-sculpt-points]", (el: any) => el.getAttribute("data-state")) !== "checked") throw new Error("Moving routes and objects with the ground is not on by default");
   // A brush wide enough to reach the road from the middle of the view.
   await page.$eval('[aria-label="Brush size"]', (el: any) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "12000"); el.dispatchEvent(new Event("input", { bubbles: true })); });
   const box = (await (await page.$("[data-sculpt] canvas"))!.boundingBox())!;
@@ -333,15 +335,17 @@ try {
   if (!await page.$("[data-sculpt] canvas")) throw new Error("Cancel on the collision question left the sculpting");
   await answer("Move the collision too");
   await closed();
-  const sculpted = await page.evaluate(() => { const d = (window as any).app.doc; return { steps: d.undoStack.length, kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0) }; });
+  const sculpted = await page.evaluate(() => { const d = (window as any).app.doc; return { steps: d.undoStack.length, kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0), route: d.kmp.ENPT.flatMap((g: any) => g.points).reduce((s: number, p: any) => s + p.pos[1], 0) }; });
+  // The enemy route on the raised road went up with it (the box is on by default).
+  if (!(sculpted.route > original.route + 1)) throw new Error(`The enemy route did not follow the sculpted ground: ${JSON.stringify({ original, sculpted })}`);
   if (sculpted.steps !== original.steps + 1 || sculpted.sum === original.sum) throw new Error(`Sculpting with its collision: ${JSON.stringify({ original, sculpted })}`);
   await page.evaluate(() => (window as any).app.cmd("undo"));
-  const undone = await page.evaluate(() => { const d = (window as any).app.doc; return { kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0) }; });
-  if (undone.kcl !== original.kcl || undone.sum !== original.sum) throw new Error("One Undo does not bring the collision back");
+  const undone = await page.evaluate(() => { const d = (window as any).app.doc; return { kcl: d.kcl.count, sum: d.kcl.verts.reduce((s: number, v: number, i: number) => i % 3 === 1 ? s + v : s, 0), route: d.kmp.ENPT.flatMap((g: any) => g.points).reduce((s: number, p: any) => s + p.pos[1], 0) }; });
+  if (undone.kcl !== original.kcl || undone.sum !== original.sum || undone.route !== original.route) throw new Error("One Undo does not bring the collision and the routes back");
   await page.evaluate(() => (window as any).app.cmd("redo"));
   const steps = await page.evaluate(() => (window as any).app.doc.undoStack.slice(-2).map((s: any) => s.label));
   if (!steps.includes("Sculpt the track model")) throw new Error(`Sculpting left no step: ${steps}`);
-  console.log("ok  stroke applied to the model and collision");
+  console.log("ok  stroke applied to the model, collision and routes");
 
   // Emitters: a copy appears and goes away again.
   await open("effects", '[role="dialog"] canvas');

@@ -13,6 +13,7 @@ import { attachSHP0 } from "./shp0-import.ts";
 import { changeBRRESResources } from "./brres-resources.ts";
 // @ts-ignore Shared JavaScript animation tools.
 import { joinedMotion } from "../web/js/formats/anim-merge.js";
+import { separateNames, upgradeBRRES } from "../web/js/formats/brres-version.js";
 import { hasBRRESModelAnimations, needsBRRESPaletteConversion, normalizeBRRESPalettes, preserveBRRESPatterns, preserveExistingBRRESTextures, staticBRRESModelSource, transplantBRRESTextures } from "./brres-palettes.ts";
 import { solidTexturePNG } from "./solid-texture.ts";
 import { preserveImportedImageAlpha } from "./imported-textures.ts";
@@ -27,7 +28,9 @@ export const abmattPath = () => {
   return candidates.find(existsSync) || null;
 };
 
-async function paletteInput(data: Uint8Array) {
+// What the conversion tools read: the game's versions of every resource, and no palettes.
+async function paletteInput(source: Uint8Array) {
+  const data = separateNames(upgradeBRRES(source));
   if (!needsBRRESPaletteConversion(data)) return data;
   const dir = await mkdtemp(join(tmpdir(), "mkwii-palettes-"));
   try { return await normalizeBRRESPalettes(data, dir); }

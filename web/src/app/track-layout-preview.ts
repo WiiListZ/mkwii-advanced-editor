@@ -31,7 +31,7 @@ export class TrackLayoutPreview {
     if (this.model !== model || this.textures !== textures) {
       this.clear(); this.model = model; this.textures = textures;
       const groups = new Map<string, any[]>(); let highest = 0, lowest = 0;
-      for (const tri of model.tris) if (this.fullModel || ["road", "offroad", "startline", "boost", "curb"].includes(tri.mat)) {
+      for (const tri of model.tris) if (this.fullModel || ["road", "offroad", "startline", "boost", "curb", "ramp", "rampside"].includes(tri.mat)) {
         if (!groups.has(tri.mat)) groups.set(tri.mat, []);
         groups.get(tri.mat)!.push(tri);
         highest = Math.max(highest, tri.v[1], tri.v[4], tri.v[7]); lowest = Math.min(lowest, tri.v[1], tri.v[4], tri.v[7]);

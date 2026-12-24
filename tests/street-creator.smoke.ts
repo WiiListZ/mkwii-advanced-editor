@@ -50,8 +50,9 @@ try {
   await page.waitForSelector("[data-street-creator]");
   const tabs = await page.$$eval('[role="dialog"] [role="tab"]', (list) => list.map((t) => t.textContent?.trim()));
   check(tabs.length === 5 && tabs[3]!.includes("Effects") && tabs[4]!.includes("Items"), "the street creator has its own steps, with Effects");
-  check(!(await page.$('[data-track-templates]')) && !(await page.$('[aria-label="Draw a shortcut"]')) && !(await page.$('[aria-label="Draw by hand"]')), "no track templates, shortcuts or drawing a loop by hand");
+  check(!(await page.$('[data-track-templates]')) && !(await page.$('[aria-label="Draw a shortcut"]')) && !!(await page.$('[aria-label="Draw by hand"]')), "no track templates or shortcuts, but drawing by hand");
   check(!(await page.$("[data-ground-points]")), "the road is shaped on its own, not over the track");
+  check(!!(await page.$('[data-map-zoom] [aria-label="Show 2D layout"]')) && !!(await page.$('[data-map-zoom] [aria-label="Show 3D preview"]')), "2D and 3D are in the map's corner, beside the zoom");
   await page.click('[data-street-preset="Curve"]');
   // A double-click off the road, with its first end (A) selected, carries the road on from A.
   {
@@ -62,6 +63,26 @@ try {
     await Bun.sleep(200);
     const after = await points();
     check(before.selected === 0 && after.count === before.count + 1 && after.selected === 0, `a double-click off the road adds a point before A (${JSON.stringify([before, after])})`);
+  }
+  // Drawn by hand: an open road from where the stroke starts to where it ends, then the curve again.
+  {
+    await page.click('[aria-label="Draw by hand"]');
+    await Bun.sleep(200);
+    // The short curve would open the drawing close up, where any bend drawn is too tight for the road.
+    const area = Number(await page.$eval('[aria-label="Drawing area width"]', (e: any) => e.value));
+    check(area >= 2800 * 25, `drawing opens zoomed out to 25 road widths (${area})`);
+    const canvas = (await page.$('[data-testid="generator-canvas"]'))!, box = (await canvas.boundingBox())!;
+    const at = (t: number) => [box.x + box.width * (.5 + Math.sin(t * Math.PI * 2) * .2), box.y + box.height * (.9 - t * .8)] as const;
+    await page.mouse.move(...at(0));
+    await page.mouse.down();
+    for (let i = 1; i <= 60; i++) await page.mouse.move(...at(i / 60));
+    await page.mouse.up();
+    await Bun.sleep(300);
+    const drawn = await canvas.evaluate((c: any) => Number(c.dataset.pointCount));
+    const open = await page.$eval('[aria-label="Closed loop"]', (e: any) => e.getAttribute("data-state") === "unchecked");
+    const error = await page.evaluate(() => document.querySelector('[role="alert"]')?.textContent || "");
+    check(drawn >= 4 && drawn <= 120 && open && !error, `a road drawn by hand stays open (${drawn} points${error ? `, ${error}` : ""})`);
+    await page.click('[data-street-preset="Curve"]');
   }
   for (const label of ["Turn the layout right", "Mirror the layout", "Add more points", "Flatten the layout"]) await page.click(`[aria-label="${label}"]`);
   await Bun.sleep(300);
@@ -89,6 +110,11 @@ try {
   // Then a click on the track: over the start, 1500 up (a bridge on pillars).
   await page.waitForFunction(() => (window as any).app.viewport.tool?.kind === "PICK", { timeout: 10000 });
   await page.evaluate((y) => { const a = (window as any).app, p = a.doc.kmp.KTPT[0].pos; a.placeAt([p[0], y + 1500, p[2]]); }, before.y);
+  // The bridge goes through the banner over the start line: its walls are found, and kept here.
+  await page.waitForFunction(() => (window as any).done || document.body.textContent?.includes("Take out the track's walls"), { timeout: 180000 });
+  const asked = await page.evaluate(() => !(window as any).done);
+  if (asked) await clickText('[role="dialog"] button, [role="alertdialog"] button', "Keep them");
+  check(asked, "the track's walls the bridge goes through are found and asked about");
   await page.waitForFunction(() => (window as any).done, { timeout: 180000 });
   const toasts = await page.evaluate(() => [...document.querySelectorAll("[data-sonner-toast]")].map((e) => e.textContent).join(" | "));
   check(toasts.includes("Road added"), `the road is added: ${toasts.slice(0, 200)}`);
@@ -141,6 +167,9 @@ try {
   await clickText('[role="dialog"] [role="tab"]', "Road");
   await page.click('[aria-label="Kerbs"]');
   await clickText('[role="dialog"] button', "Apply");
+  // Moved, the road may stand on other walls: kept too. Those kept before are not asked about again.
+  await page.waitForFunction(() => (window as any).done || document.body.textContent?.includes("Take out the track's walls"), { timeout: 180000 });
+  if (!(await page.evaluate(() => (window as any).done))) await clickText('[role="dialog"] button, [role="alertdialog"] button', "Keep them");
   await page.waitForFunction(() => (window as any).done, { timeout: 180000 });
   const edited = await page.evaluate(() => { const a = (window as any).app, road = a.primitiveStore().primitives; return { roads: road.length, kerbs: road[0].spec.params.kerbs, z: road[0].matrix[11], kcl: a.doc.kcl.count, boxes: a.doc.kmp.GOBJ.filter((o: any) => o.objectId === 0x65).length }; });
   check(edited.roads === 1 && edited.kerbs === false && Math.abs(edited.z - moved.z) < 1 && edited.boxes === after.boxes.length, `Apply changes the road where it stands, without a second copy (${JSON.stringify(edited)})`);
@@ -157,6 +186,50 @@ try {
   await open();
   const reopened = await state();
   check(reopened.kcl === after.kcl && reopened.road === after.road && reopened.snow, "the saved track has the road, its collision and the snow");
+  // A second road from the end of the first to the start line, both ends joined. A wall put across
+  // its way is found, taken out when the person agrees, and comes back when the road is removed.
+  {
+    const ends = await page.evaluate(() => {
+      const a = (window as any).app, road = a.primitiveStore().primitives[0], m = road.matrix, p = road.spec.points[road.spec.points.length - 1];
+      const apply = (v: number[]) => [0, 1, 2].map((r) => m[r * 4] * v[0] + m[r * 4 + 1] * v[1] + m[r * 4 + 2] * v[2] + m[r * 4 + 3]);
+      return { a: apply([p.x, p.y || 0, p.z]), b: [...a.doc.kmp.KTPT[0].pos] };
+    });
+    const wall = await page.evaluate((ends) => {
+      const d = (window as any).app.doc, mid = [0, 1, 2].map((i) => (ends.a[i] + ends.b[i]) / 2);
+      const along = [ends.b[0] - ends.a[0], ends.b[2] - ends.a[2]], l = Math.hypot(along[0], along[1]), across = [-along[1] / l * 3000, along[0] / l * 3000];
+      const tri = [mid[0] - across[0], mid[1] - 200, mid[2] - across[1], mid[0] + across[0], mid[1] - 200, mid[2] + across[1], mid[0], mid[1] + 900, mid[2]];
+      const verts = new Float32Array(d.kcl.count * 9 + 9), flags = new Uint16Array(d.kcl.count + 1);
+      verts.set(d.kcl.verts.subarray(0, d.kcl.count * 9)); verts.set(tri, d.kcl.count * 9);
+      flags.set(d.kcl.flags.subarray(0, d.kcl.count)); flags[d.kcl.count] = 0x0c;
+      d.kcl.verts = verts; d.kcl.flags = flags; d.kcl.count += 1;
+      return Array.from(verts.subarray(verts.length - 9));
+    }, ends);
+    const hasWall = () => page.evaluate((w) => { const k = (window as any).app.doc.kcl; for (let t = 0; t < k.count; t++) { let same = true; for (let c = 0; c < 9 && same; c++) same = Math.abs(k.verts[t * 9 + c] - w[c]) < 5; if (same) return true; } return false; }, wall);
+    check(await hasWall(), "a wall is put across the way of the second road");
+    await page.evaluate(() => { (window as any).done = false; void (window as any).app.addStreet().then(() => { (window as any).done = true; }); });
+    await page.waitForSelector("[data-street-creator]");
+    await page.click('[data-street-preset="Straight"]');
+    await chooseOption(page, '[aria-label="How the road is put on the track"]', "ab");
+    await clickText('[role="dialog"] button', "Add road to track");
+    for (const end of [ends.a, ends.b]) {
+      await page.waitForFunction(() => (window as any).app.viewport.tool?.kind === "PICK", { timeout: 10000 });
+      // End A a little off the first road's end: it snaps onto it.
+      await page.evaluate((p) => (window as any).app.placeAt(p), end === ends.a ? [end[0] + 300, end[1], end[2] - 200] : end);
+    }
+    await page.waitForFunction(() => [...document.querySelectorAll('[role="alertdialog"], [role="dialog"]')].some((e) => e.textContent?.includes("Take out the track's walls")), { timeout: 180000 });
+    await clickText('[role="dialog"] button, [role="alertdialog"] button', "Take them out");
+    await page.waitForFunction(() => (window as any).done, { timeout: 180000 });
+    const joined = await page.evaluate(() => {
+      const a = (window as any).app, roads = a.primitiveStore().primitives.filter((p: any) => p.spec.shape === "street"), road = roads[roads.length - 1], m = road.matrix;
+      const apply = (v: any) => [0, 1, 2].map((r) => m[r * 4] * v.x + m[r * 4 + 1] * (v.y || 0) + m[r * 4 + 2] * v.z + m[r * 4 + 3]);
+      return { roads: roads.length, id: road.id, a: apply(road.spec.points[0]), b: apply(road.spec.points[road.spec.points.length - 1]), join: road.spec.params.join, removed: road.removedWalls?.length || 0 };
+    });
+    const close = (p: number[], q: number[]) => p.every((v, i) => Math.abs(v - q[i]) < 2);
+    check(joined.roads === 2 && joined.join === "ab" && close(joined.a, ends.a) && close(joined.b, ends.b), `the second road runs from the end of the first to the start line (${JSON.stringify(joined)})`);
+    check(joined.removed >= 1 && !(await hasWall()), `the wall on its way is taken out (${joined.removed} triangles)`);
+    await page.evaluate((id) => (window as any).app.removeStreet(id), joined.id);
+    check(await hasWall(), "removing the road puts the wall back");
+  }
   if (process.env.STREET_OUT) copyFileSync(track, process.env.STREET_OUT);
   check(!errors.length, `no page errors ${errors.join(" | ")}`);
 } catch (e) {

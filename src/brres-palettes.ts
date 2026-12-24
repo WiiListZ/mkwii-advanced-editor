@@ -3,7 +3,7 @@
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { wszstPath } from "./chr0-import.ts";
-import { parseBRRES } from "../web/js/formats/brres.js";
+import { parseBRRES, textureShift } from "../web/js/formats/brres.js";
 import { writePAT0 } from "../web/js/formats/pat0.js";
 
 const indexed = (format: number) => [8, 9, 10].includes(format);
@@ -71,8 +71,7 @@ export function needsBRRESPaletteConversion(data: Uint8Array) {
     if (v.getUint16(header + 14)) return true;
   }
   const folder = folders.find((f) => f.name === "Textures(NW4R)");
-  // TEX0 version 2 has one more section offset before the format.
-  return !!folder && group(data, folder.offset).some((t) => indexed(v.getUint32(t.offset + ([1, 2].includes(v.getUint32(t.offset + 8)) ? 36 : 32))));
+  return !!folder && group(data, folder.offset).some((t) => indexed(v.getUint32(t.offset + 32 + textureShift(v.getUint32(t.offset + 8)))));
 }
 
 function directTexture(tex: any, palette: any, resourceName = tex.name) {

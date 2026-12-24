@@ -37,7 +37,7 @@ const s11 = (v) => (v & 0x400 ? v - 0x800 : v);
 export function parseGXMaterial(r, o, version) {
   const numTexGens = r.u8(o + 0x14), numChans = r.u8(o + 0x15), numStages = r.u8(o + 0x16), numIndStages = r.u8(o + 0x17);
   const lightSet = r.s8(o + 0x1D), fogSet = r.s8(o + 0x1E);
-  const shaderOff = r.s32(o + 0x28), dlOff = r.s32(o + 0x3C);
+  const shaderOff = r.s32(o + 0x28), dlOff = r.s32(o + (version >= 10 ? 0x3C : 0x38));
   if (!shaderOff || !dlOff || numStages < 1 || numStages > 16) return null;
   const bp = new Map(), xf = new Map();
   readDisplayList(r, o + dlOff, o + dlOff + 0x180, bp, xf);
@@ -85,7 +85,7 @@ export function parseGXMaterial(r, o, version) {
     texGens.push({ projection: bits(v, 1, 1), inputForm: bits(v, 2, 1), type: bits(v, 4, 3), source: bits(v, 7, 5), embossSource: bits(v, 12, 3), embossLight: bits(v, 15, 3) });
   }
   // Light channels follow the texture SRT block (8 SRT entries + 8 effect matrices).
-  const chanBase = o + (version >= 10 ? 0x1A8 : 0x1A0) + 8 + 8 * 20 + 8 * 52;
+  const chanBase = o + (version >= 10 ? 0x1A8 : 0x1A4) + 8 + 8 * 20 + 8 * 52;
   const chans = [];
   for (let i = 0; i < Math.min(numChans, 2); i++) {
     const c = chanBase + i * 0x14;

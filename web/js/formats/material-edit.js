@@ -10,7 +10,7 @@ const BLEND = 0x41, ZMODE = 0x40, DSTALPHA = 0x42, ALPHA = 0xF3, MASK = 0xFE;
 function bpWrites(data, material, version) {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength), o = material.offset;
   const lists = [];
-  const dl = view.getInt32(o + 0x3C), shader = view.getInt32(o + 0x28);
+  const dl = view.getInt32(o + (version >= 10 ? 0x3C : 0x38)), shader = view.getInt32(o + 0x28);
   if (dl) lists.push([o + dl, o + dl + 0x180]);
   if (shader) {
     const size = view.getUint32(o + shader);
@@ -35,7 +35,6 @@ function bpWrites(data, material, version) {
       else break;
     }
   }
-  void version;
   return writes;
 }
 
@@ -74,7 +73,7 @@ export const DIFFUSE_FUNCTIONS = [[0, 'None'], [1, 'Signed'], [2, 'Clamped']];
 export const ATTENUATION = [[0, 'None (directional)'], [1, 'Specular'], [3, 'Spotlight']];
 export const BLEND_FACTORS = [[0, 'Zero'], [1, 'One'], [2, 'Source colour'], [3, 'Inverse source colour'], [4, 'Source alpha'], [5, 'Inverse source alpha'], [6, 'Target alpha'], [7, 'Inverse target alpha']];
 
-const chanBase = (o, version) => o + (version >= 10 ? 0x1A8 : 0x1A0) + 8 + 8 * 20 + 8 * 52;
+const chanBase = (o, version) => o + (version >= 10 ? 0x1A8 : 0x1A4) + 8 + 8 * 20 + 8 * 52;
 
 // patch: cull, translucent, blend { enabled, src, dst }, alpha { ref, comp, ref1, comp1, op },
 // depthWrite, depthTest, depthFunc, earlyZ, dstAlpha { enabled, value },
@@ -129,7 +128,7 @@ export function setBRRESMaterial(data, modelName, materialName, patch) {
     if (l.biasClamp !== undefined) out[at + 0x30] = l.biasClamp ? 1 : 0;
     if (l.edgeLod !== undefined) out[at + 0x31] = l.edgeLod ? 1 : 0;
   }
-  const srtBase = material.offset + (model.version >= 10 ? 0x1A8 : 0x1A0);
+  const srtBase = material.offset + (model.version >= 10 ? 0x1A8 : 0x1A4);
   for (const t of patch.srt || []) {
     if (!(t.index >= 0 && t.index < 8) || !material.srt[t.index]?.enabled) throw new Error(`Texture ${t.index} has no SRT to edit`);
     const at = srtBase + 8 + t.index * 20, cur = material.srt[t.index];

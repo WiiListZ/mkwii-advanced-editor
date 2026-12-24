@@ -13,9 +13,9 @@ export function readSculptModel(data) {
   const worlds = model.bones.map((bone) => bone.world);
   const identity = (w) => w && [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0].every((v, i) => Math.abs(w[i] - v) < 1e-5);
   const arrays = new Map();
-  const corners = [];
+  const corners = [], parts = new Set();
   let skipped = 0;
-  for (const object of model.objects) {
+  for (const [index, object] of model.objects.entries()) {
     const array = model.arrays.pos.get(object.positionArrayId);
     // Parts moved by a bone would need their bone's movement too; only plain ones are sculpted.
     const movable = array && array.comp === 1 && array.fmt <= 4 && [...new Set(object.mtx)].every((id) => {
@@ -23,10 +23,12 @@ export function readSculptModel(data) {
       return id < 0 || rigid === undefined || identity(worlds[rigid]);
     });
     if (!movable) { skipped++; continue; }
+    parts.add(index);
     if (!arrays.has(object.positionArrayId)) arrays.set(object.positionArrayId, { id: object.positionArrayId, positions: array.data.slice(), count: array.count });
     for (let c = 0; c < object.positionIds.length; c++) if (object.positionIds[c] >= 0) corners.push(object.positionArrayId, object.positionIds[c]);
   }
-  return { model: model.name, arrays, corners: Int32Array.from(corners), skipped };
+  // parts: which of the model's objects are sculpted (their index in model.objects).
+  return { model: model.name, arrays, corners: Int32Array.from(corners), parts, skipped };
 }
 
 // Vertices of a brush: their weights fall smoothly from the centre to nothing at the radius.
@@ -97,4 +99,28 @@ export function writeSculptModel(data, sculpt) {
     view.setFloat32(model.boundsOffset + 12 + c * 4, high[c]);
   }
   return out;
+}
+
+// What stands on the ground goes up and down with it: start positions, enemy and item routes, objects
+// and their routes, areas, respawn points, cannon and mission points. `movement` is modelMovement of
+// the model before and after; only what is within its reach of the reshaped surface moves. Cameras
+// stay, since they look from the air. Changes kmp in place; returns how many points moved, by section.
+export const GROUNDED_SECTIONS = ['KTPT', 'ENPT', 'ITPT', 'GOBJ', 'POTI', 'AREA', 'JGPT', 'CNPT', 'MSPT'];
+export function liftTrackPoints(kmp, movement, sections = GROUNDED_SECTIONS) {
+  const moved = {};
+  if (!movement || !kmp) return moved;
+  const lift = (section, point) => {
+    const pos = point?.pos;
+    if (!Array.isArray(pos) || pos.length < 3) return;
+    const move = movement.at(pos[0], pos[1], pos[2]);
+    if (!move || Math.abs(move[1]) < 0.5) return;
+    point.pos = [pos[0] + move[0], pos[1] + move[1], pos[2] + move[2]];
+    moved[section] = (moved[section] || 0) + 1;
+  };
+  for (const section of sections) for (const entry of kmp[section] || []) {
+    // Route points sit in their groups (ENPT, ITPT) or routes (POTI).
+    if (Array.isArray(entry?.points)) for (const point of entry.points) lift(section, point);
+    else lift(section, entry);
+  }
+  return moved;
 }

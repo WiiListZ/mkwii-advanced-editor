@@ -148,5 +148,34 @@ try {
   await page.waitForFunction(() => !document.querySelector("[data-shortcut]"), { timeout: 10000 });
   check(true, "one Ctrl+Z takes back the shortcut and the start line's move together");
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(/\.png$/, "") + "-shortcut.png" });
+
+  // Jumps from the map: a click cuts a gap, the other kind puts a trick ramp, a right-click removes.
+  const zones = () => page.$$eval("[data-zone]", (els) => els.map((e) => e.textContent || ""));
+  await tool("Place gaps and trick ramps");
+  await wait(200);
+  check(await activeTab() === "4 · Effects", "the Jumps tool opens the Effects step, where the zones are listed");
+  await page.mouse.click(road.left.x, road.left.y);
+  await wait(200);
+  check((await zones()).length === 1 && (await zones())[0].includes("Gap"), "a click on the road with the Jumps tool cuts a gap there");
+  await page.click('[aria-label="Kind of jump"] button:nth-child(2)');
+  await page.mouse.click(road.right.x, road.right.y);
+  await wait(200);
+  check((await zones()).length === 2 && (await zones())[1].includes("Trick ramp"), "with Trick ramp chosen, a click puts a trick ramp");
+  await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>("[data-jump-kind] button")].find((b) => b.textContent!.startsWith("Ramp texture"))!.click());
+  await page.waitForFunction(() => !!document.querySelector('[data-texture-role="ramp"]'));
+  await Bun.sleep(300);
+  const card = await page.evaluate(() => { const r = document.querySelector('[data-texture-role="ramp"]')!, box = r.getBoundingClientRect(), at = document.elementFromPoint(box.x + box.width / 2, box.y + 20); return { shown: !!at && r.contains(at), image: !!r.querySelector('[aria-label="Choose image for Ramps"]') }; });
+  check(await activeTab() === "3 · Textures" && card.shown && card.image, "Ramp texture… shows the ramps' texture, to change like the others");
+  await tool("Place gaps and trick ramps"); // back to the zones
+  await page.mouse.click(road.left.x, road.left.y, { button: "right" });
+  await wait(200);
+  check((await zones()).length === 1 && (await zones())[0].includes("Trick ramp"), "a right-click on the gap removes it");
+  // Height: what goes under a raised road, without going to the Road step.
+  await tool("Edit road height");
+  await wait(200);
+  await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Under raised road"] button')].find((b) => b.textContent === "Filled")!.click());
+  await page.click('[role="tab"][id$="-trigger-road"]');
+  await wait(200);
+  check(await page.$eval('[aria-label="Fill under raised road"]', (el) => el.getAttribute("data-state")) === "checked", "Filled under the Height tool is the same setting as Fill under raised road in the Road step");
   check(!errors.length, `no page errors ${errors.join(" | ")}`);
 } finally { await browser.close(); worker.terminate(); rmSync(settings, { recursive: true, force: true }); }

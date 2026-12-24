@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PRESETS, SURFACE_ZONES, generateTrack, layoutIssues, sampleSpline, segmentZones, trackSamples } from "../web/js/editor/trackgen.js";
+import { PRESETS, SURFACE_ZONES, generateTrack, layoutIssues, pointsFromStroke, sampleSpline, segmentZones, trackSamples } from "../web/js/editor/trackgen.js";
 import { layoutBounds, mirrorLayout, nearestLayoutSegment, rotateLayout, smoothLayout, subdivideLayout } from "../web/js/editor/layout-points.js";
 import { buildKCL, parseKCL } from "../web/js/formats/kcl.js";
 
@@ -171,4 +171,22 @@ test("a road kept in the track builds the same collision again, where its matrix
   expect(matchTriangles(kcl, placed).length).toBeGreaterThan(placed.length * .95);
   const moved = { ...entry, matrix: composeMove(matrix, { center: [0, 0, 0], translation: [0, 0, 4000] }) };
   expect(entryCollision(moved)[0][2] - placed[0][2]).toBeCloseTo(4000, 3);
+});
+
+test("a road drawn by hand stays open: it starts and ends where the stroke does and follows it", () => {
+  // An S drawn from bottom to top, with the wobble of a hand.
+  const stroke = Array.from({ length: 400 }, (_, i) => { const t = i / 399; return { x: Math.sin(t * Math.PI * 2) * 4000 + Math.sin(i * 1.7) * 20, z: t * 20000 }; });
+  const points = pointsFromStroke(stroke, { tolerance: 60, open: true, maxPoints: 120 })!;
+  expect(points).not.toBeNull();
+  expect(points.length).toBeGreaterThanOrEqual(4);
+  expect(points.length).toBeLessThanOrEqual(120);
+  expect(Math.hypot(points[0].x - stroke[0].x, points[0].z - stroke[0].z)).toBeLessThan(100);
+  expect(Math.hypot(points.at(-1)!.x - stroke.at(-1)!.x, points.at(-1)!.z - stroke.at(-1)!.z)).toBeLessThan(100);
+  // Every part of the drawn line is near the road, and the road does not go back to its start.
+  const curve = sampleSpline(points, 50, undefined, true).samples.map((p: number[]) => ({ x: p[0], z: p[2] }));
+  const far = Math.max(...stroke.map((p) => Math.min(...curve.map((c: any) => Math.hypot(c.x - p.x, c.z - p.z)))));
+  expect(far).toBeLessThan(400);
+  expect(curve.at(-1)!.z).toBeGreaterThan(19000);
+  // Too short a stroke is refused.
+  expect(pointsFromStroke(stroke.slice(0, 15), { tolerance: 60, open: true })).toBeNull();
 });

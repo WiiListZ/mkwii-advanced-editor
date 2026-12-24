@@ -222,6 +222,32 @@ export function primitiveOBJ(tris, hex = '#c8c8c8') {
   const rgb = [1, 3, 5].map((at) => (parseInt(hex.slice(at, at + 2), 16) / 255).toFixed(4)).join(' ');
   const lines = ['# Primitive made in MKWii Advanced Editor', 'o primitive'];
   for (const tri of tris) for (let c = 0; c < 9; c += 3) lines.push(`v ${tri[c].toFixed(3)} ${tri[c + 1].toFixed(3)} ${tri[c + 2].toFixed(3)} ${rgb}`);
-  for (let t = 0; t < tris.length; t++) lines.push(`f ${t * 3 + 1} ${t * 3 + 2} ${t * 3 + 3}`);
+  for (const uv of primitiveUVs(tris)) lines.push(`vt ${uv[0].toFixed(4)} ${uv[1].toFixed(4)}`);
+  for (let t = 0; t < tris.length; t++) lines.push(`f ${t * 3 + 1}/${t * 3 + 1} ${t * 3 + 2}/${t * 3 + 2} ${t * 3 + 3}/${t * 3 + 3}`);
   return lines.join('\n') + '\n';
+}
+
+// Texture coordinates for a shape (one [u, v] per corner, three per triangle): each triangle is
+// projected along the axis it faces most, over the shape's whole box, so that a picture put on its
+// texture covers each side of a block once, upright and seen the right way round from outside. A
+// plain colour texture looks the same whatever they are.
+export function primitiveUVs(tris) {
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const tri of tris) for (let c = 0; c < 9; c++) { min[c % 3] = Math.min(min[c % 3], tri[c]); max[c % 3] = Math.max(max[c % 3], tri[c]); }
+  const span = max.map((m, k) => m - min[k] || 1);
+  const at = (p, k) => (p[k] - min[k]) / span[k], back = (p, k) => (max[k] - p[k]) / span[k];
+  const uvs = [];
+  for (const tri of tris) {
+    const a = tri.slice(0, 3), b = tri.slice(3, 6), c = tri.slice(6, 9);
+    const e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], f = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+    const axis = [0, 1, 2].reduce((best, k) => Math.abs(n[k]) > Math.abs(n[best]) ? k : best, 0), facing = n[axis] >= 0;
+    for (const p of [a, b, c]) {
+      // Seen from outside: across goes to the viewer's right, up goes up (or away, on the top).
+      if (axis === 0) uvs.push([facing ? back(p, 2) : at(p, 2), at(p, 1)]);
+      else if (axis === 2) uvs.push([facing ? at(p, 0) : back(p, 0), at(p, 1)]);
+      else uvs.push([at(p, 0), facing ? back(p, 2) : at(p, 2)]);
+    }
+  }
+  return uvs;
 }

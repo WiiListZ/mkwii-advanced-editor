@@ -1,7 +1,7 @@
 import { deflateSync } from "node:zlib";
 import { crc32 } from "../web/js/formats/pulsar.js";
 
-export type Surface = "asphalt" | "grass" | "curb" | "barrier" | "stone" | "checker" | "boost" | "sky" | "dirt" | "sand" | "snow" | "ice" | "mud" | "lava" | "light" | "paint" | "yellow";
+export type Surface = "asphalt" | "grass" | "curb" | "barrier" | "stone" | "checker" | "boost" | "sky" | "dirt" | "sand" | "snow" | "ice" | "mud" | "lava" | "light" | "paint" | "yellow" | "ramp" | "rampside" | "woodramp" | "planks";
 const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
 const hash = (x: number, y: number) => {
   let n = Math.imul(x + 91, 374761393) ^ Math.imul(y + 157, 668265263);
@@ -16,10 +16,59 @@ const noise = (x: number, y: number, cells: number) => {
   return (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
 };
 
+const mix = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
+// 1 where d is below 0, 0 above, blended over `soft`: the edges of what is painted.
+const inside = (d: number, soft: number) => Math.max(0, Math.min(1, .5 - d / soft));
+// A trick ramp, x and y 0..1 (y = 1: its high end), three times as wide as long, as on a road of
+// the usual width: arrows towards the high end, a frame, and a bright strip where karts take off.
+function rampPixel(x: number, y: number, wood: boolean, grain: number, coarse: number) {
+  const X = x * 3, lane = Math.min(2, Math.floor(X)), across = Math.abs(X - lane - .5), soft = .008;
+  let color: number[];
+  if (wood) {
+    const plank = Math.floor(y * 9), within = y * 9 - plank, tone = (hash(plank, 17) - .5) * 34;
+    const fibre = (noise(x * 256, plank * 31 + within * 40, 32) - .5) * 26 + (grain - .5) * 12;
+    color = [158 + tone + fibre, 112 + tone * .8 + fibre * .8, 66 + tone * .6 + fibre * .6];
+    color = mix(color, [66, 43, 24], Math.max(inside(within - .06, .05), inside(.97 - within, .04)) * .8);
+  } else {
+    const worn = (grain - .5) * 10 + (coarse - .5) * 12;
+    color = mix([24, 62, 142], [44, 112, 216], y).map((v) => v + worn);
+    color = mix(color, [17, 44, 104], inside(Math.abs(X - Math.round(X)) - .012, soft) * .8);
+  }
+  for (let k = 0; k < 3; k++) {
+    const d = Math.max(Math.abs(y - (.375 + k * .23 - across * .55)) - .052, across - .33);
+    const paint = wood ? [240, 233, 214] : mix([255, 176, 32], [255, 232, 92], k / 2);
+    if (!wood) color = mix(color, [13, 34, 84], inside(d - .022, soft) * .85);
+    color = mix(color, paint, inside(d, soft) * (wood ? .82 - (coarse - .5) * .5 : 1));
+  }
+  const side = Math.min(X, 3 - X), frame = wood ? [104, 69, 38] : [240, 243, 248];
+  color = mix(color, frame, Math.max(inside(side - .045, soft), inside(y - .035, soft)));
+  // Where karts leave the ramp: blocks of two colours across it.
+  const block = Math.floor(x * 24) % 2, lip = wood ? (block ? [206, 58, 44] : [240, 233, 214]) : (block ? [28, 32, 44] : [255, 214, 48]);
+  return mix(color, lip, inside(.925 - y, soft));
+}
+// The side of a ramp, y = 1 along its top edge.
+function rampSidePixel(x: number, y: number, wood: boolean, grain: number, coarse: number) {
+  const soft = .012, post = Math.min(x, 1 - x);
+  if (wood) {
+    const plank = Math.floor(y * 5), within = y * 5 - plank, tone = (hash(plank, 53) - .5) * 30;
+    const fibre = (noise(x * 256, plank * 37 + within * 40, 16) - .5) * 24 + (grain - .5) * 12;
+    let color = [138 + tone + fibre, 96 + tone * .8 + fibre * .8, 56 + tone * .6 + fibre * .6];
+    color = mix(color, [58, 38, 22], inside(within - .06, .06) * .8);
+    color = mix(color, [112 + fibre, 76 + fibre * .8, 43 + fibre * .6], inside(post - .06, soft));
+    return mix(color, [176 + fibre, 128 + fibre * .8, 78 + fibre * .6], inside(.86 - y, soft));
+  }
+  const worn = (grain - .5) * 9 + (coarse - .5) * 10;
+  let color = mix([18, 44, 102], [34, 84, 176], y).map((v) => v + worn);
+  color = mix(color, [13, 32, 78], inside(post - .02, soft));
+  color = mix(color, [120, 160, 226], inside(Math.hypot(post - .09, (y < .4 ? y - .12 : y - .7) ) - .025, soft));
+  color = mix(color, [240, 243, 248], inside(.8 - y, soft));
+  return mix(color, [255, 204, 44], inside(.86 - y, soft));
+}
+
 // Original, deterministic tiles keep new-track creation fully offline even
 // when the person's original game textures are unavailable.
 export function generatedSurface(surface: Surface) {
-  const width = surface === "sky" ? 512 : 256, height = 256;
+  const whole = surface === "ramp" || surface === "woodramp", width = surface === "sky" || whole ? 512 : 256, height = whole ? 512 : 256;
   const rgba = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const grain = hash(x, y), coarse = noise(x % 256, y, 16), broad = noise(x % 256, y, 4);
@@ -70,6 +119,10 @@ export function generatedSurface(surface: Surface) {
       const seam = x % 128 < 3 || y % 128 < 3, shade = (grain - .5) * 16 + (coarse - .5) * 14;
       const bolt = Math.hypot(x % 128 - 12, y % 128 - 12) < 3;
       color = seam || bolt ? [72, 76, 78] : [179 + shade, 180 + shade, 174 + shade];
+    } else if (whole) {
+      color = rampPixel((x + .5) / width, 1 - (y + .5) / height, surface === "woodramp", grain, coarse);
+    } else if (surface === "rampside" || surface === "planks") {
+      color = rampSidePixel((x + .5) / width, 1 - (y + .5) / height, surface === "planks", grain, coarse);
     } else if (surface === "sky") {
       const t = y / (height - 1), cloud = Math.max(0, noise(x / 2, y, 8) - .53) * 100 * Math.sin(Math.PI * t);
       color = [71 + t * 103 + cloud, 146 + t * 62 + cloud, 217 + t * 16 + cloud * .5];
