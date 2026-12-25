@@ -60,8 +60,9 @@ async function baselineRuntime() {
 
 await run(["bun", "run", "scripts/build-frontend.ts", "--release"]);
 await mkdir(dirname(exePath), { recursive: true });
+const { version } = await Bun.file(join(root, "package.json")).json();
 const baseline = await baselineRuntime();
-const runtime = compressRuntime ? await prepareCompressedRuntime(root, baseline, run) : baseline;
+const runtime = compressRuntime ? await prepareCompressedRuntime(root, baseline, version, run) : baseline;
 await run([
   "bun", "build", "--compile", "--minify",
   "--target=bun-windows-x64-baseline",
@@ -70,10 +71,10 @@ await run([
   "src/main.ts", "src/server.ts",
   "--outfile", exePath,
 ]);
-// App icon (the default kart). Bun's --windows-icon fails on some versions, so the icon resource
-// is written with the Win32 API; the script keeps the app data Bun appends to the executable.
+// App icon (the default kart), name and version. Bun's --windows-icon fails on some versions, so the resources
+// are written with the Win32 API; the script keeps the app data Bun appends to the executable.
 if (!compressRuntime) await run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/set-exe-icon.ps1",
-  "-Exe", exePath, "-Icon", "web/icon.ico"]);
+  "-Exe", exePath, "-Icon", "web/icon.ico", "-Version", version]);
 // Mark the executable as a GUI application (PE subsystem 2) so no console window appears.
 // Bun's --windows-hide-console alone still leaves a terminal window open with Windows Terminal.
 // Patch the two header bytes in place. Reading the entire executable through

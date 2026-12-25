@@ -29,9 +29,10 @@ async function upx(root: string) {
   return executable;
 }
 
-export async function prepareCompressedRuntime(root: string, baseline: string, run: (args: string[]) => Promise<void>) {
-  const icon = join(root, "web", "icon.ico");
+export async function prepareCompressedRuntime(root: string, baseline: string, version: string, run: (args: string[]) => Promise<void>) {
+  const icon = join(root, "web", "icon.ico"), resources = join(root, "scripts", "set-exe-icon.ps1");
   const inputs = JSON.stringify({ baseline: sha(await readFile(baseline)), icon: sha(await readFile(icon)),
+    version, resources: sha(await readFile(resources)),
     upx: UPX_VERSION, options: ["-1", "--lzma", "--compress-icons=0"], headerFormat: 1 });
   const key = sha(inputs).slice(0, 24), cache = join(root, ".cache", "packed-runtimes");
   const output = join(cache, `${key}.exe`), manifestPath = join(cache, `${key}.json`);
@@ -44,7 +45,7 @@ export async function prepareCompressedRuntime(root: string, baseline: string, r
     await copyFile(baseline, prepared);
     // Win32 UpdateResource must run before UPX: changing packed resources can
     // invalidate the compressed loader even when the .bun payload is intact.
-    await run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts", "set-exe-icon.ps1"), "-Exe", prepared, "-Icon", icon]);
+    await run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resources, "-Exe", prepared, "-Icon", icon, "-Version", version]);
     const packer = await upx(root);
     await run([packer, "-1", "--lzma", "--compress-icons=0", "-o", packed, prepared]);
     await run([packer, "--test", packed]);
