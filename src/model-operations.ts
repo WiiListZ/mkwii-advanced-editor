@@ -14,6 +14,8 @@ import { changeBRRESResources } from "./brres-resources.ts";
 // @ts-ignore Shared JavaScript animation tools.
 import { joinedMotion } from "../web/js/formats/anim-merge.js";
 import { separateNames, upgradeBRRES } from "../web/js/formats/brres-version.js";
+// @ts-ignore Shared with the editor.
+import { readModel, writeModel } from "../web/js/formats/mdl0-merge.js";
 import { hasBRRESModelAnimations, needsBRRESPaletteConversion, normalizeBRRESPalettes, preserveBRRESPatterns, preserveExistingBRRESTextures, staticBRRESModelSource, transplantBRRESTextures } from "./brres-palettes.ts";
 import { solidTexturePNG } from "./solid-texture.ts";
 import { preserveImportedImageAlpha } from "./imported-textures.ts";
@@ -1190,7 +1192,7 @@ export async function import3DModel(data: Uint8Array, modelPath: string, target:
     let result = hasBones || hasShapes ? await importAnimatedModel(data, obj, target, dir, `${uniquePrefix}_Placement`) : await importOBJModel(data, obj, target, warnings);
     if (existsSync(obj + ".material.json")) {
       const materialAnimation = JSON.parse(await readFile(obj + ".material.json", "utf8")) as MaterialAnimation;
-      result = await attachMaterialAnimations(result, materialAnimation, dir);
+      result = await attachMaterialAnimations(result, materialAnimation);
     }
     result = await preserveBRRESPatterns(data, result, join(dir, "patterns"));
     // The game plays one animation of bones and one of shapes on a track: those there were and the new one become one.
@@ -1237,6 +1239,9 @@ export async function convert3DToBRRES(modelPath: string, animation = "", name =
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     if (code || !existsSync(output)) throw new Error(`ABMatt could not create the BRRES: ${(out + "\n" + err).trim().slice(-800)}`);
     let result = await preserveImportedImageAlpha(new Uint8Array(await readFile(output)), dir, join(dir, "image-alpha"), exe);
+    // ABMatt counts the bones only, not the mixes of them that the vertices follow: the game would not work those
+    // out, and the vertices would follow whatever is in memory. The model is written again with the right number.
+    if (parseBRRES(result).models[0]?.weights.size) result = await changeBRRESResources(result, [{ folder: "3DModels(NW4R)", name, data: writeModel(readModel(result, name)) }]);
     const parsed = parseBRRES(result), model = parsed.models[0];
     if (!model?.objects.length) throw new Error("The converted BRRES has no model geometry");
     if (skeletal) {
@@ -1262,7 +1267,7 @@ export async function convert3DToBRRES(modelPath: string, animation = "", name =
         }
         return { name: source.name, frames: source.frames, bones };
       };
-      result = await attachCHR0(result, [skeletal, ...extra].map(toModel), dir);
+      result = await attachCHR0(result, [skeletal, ...extra].map(toModel));
       if (parseBRRES(result).chr.size !== 1 + extra.length) throw new Error("The converted BRRES lost a bone animation");
     }
     return result;
@@ -1288,7 +1293,7 @@ async function importAnimatedModel(data: Uint8Array, objPath: string, target: nu
   if (code || !existsSync(join(dir, standaloneName))) throw new Error(`ABMatt could not convert the rigged model: ${(out + "\n" + err).trim().slice(-800)}`);
   const shapeControllers: ShapeController[] = [];
   const standalone = await preserveImportedImageAlpha(new Uint8Array(await readFile(join(dir, standaloneName))), dir, join(dir, "image-alpha"), exe);
-  const merged = await mergeWeightedModel(data, standalone, dir, shapeAnimation, shapeControllers, undefined, placement);
+  const merged = await mergeWeightedModel(data, standalone, shapeAnimation, shapeControllers, undefined, placement);
   const patched = await preserveExistingBRRESTextures(data, merged, join(dir, "existing-textures"));
   const after = parseBRRES(patched), next = after.models.find((m: any) => m.name === model.name);
   if (!next || next.objects.length <= model.objects.length) throw new Error(`Weighted merge did not add the animated mesh (${model.objects.length} → ${next?.objects.length})`);
@@ -1319,7 +1324,7 @@ async function importAnimatedModel(data: Uint8Array, objPath: string, target: nu
       return [scale.x, scale.y, scale.z, angles.x * 180 / Math.PI, angles.y * 180 / Math.PI, angles.z * 180 / Math.PI, position.x, position.y, position.z];
     }) };
   }
-  animated = await attachCHR0(patched, sampled, dir);
+  animated = await attachCHR0(patched, sampled);
   }
   return shapeAnimation ? attachSHP0(animated, shapeAnimation, shapeControllers, dir) : animated;
 }
@@ -1769,7 +1774,7 @@ export async function importBRRESPart(data: Uint8Array, sourceData: Uint8Array, 
     if (model.weights.size || hasBRRESModelAnimations(data)) {
       log = await runAbmatt(exe, work, "convert part.dae to imported.brres", null);
       const shared = new Set(Object.entries(textureMap).filter(([from, to]) => from === to && before.textures.has(to)).map(([, to]) => to));
-      patched = await mergeWeightedModel(data, new Uint8Array(await readFile(join(work, "imported.brres"))), work, undefined, [], shared);
+      patched = await mergeWeightedModel(data, new Uint8Array(await readFile(join(work, "imported.brres"))), undefined, [], shared);
     } else {
       log = await runAbmatt(exe, work, "convert part.dae to course_model.brres --patch", "course_model.brres");
       patched = new Uint8Array(await readFile(join(work, "course_model.brres")));
@@ -2120,7 +2125,7 @@ export async function importOBJModel(data: Uint8Array, objPath: string, target: 
     if (model.weights.size || hasBRRESModelAnimations(data)) {
       // ABMatt's patcher cannot safely round-trip skin weights and SHP0.
       // Convert only the new geometry, then merge its indexed MDL0 buffers.
-      patched = await mergeWeightedModel(data, standalone, dir);
+      patched = await mergeWeightedModel(data, standalone);
     } else {
       await runAbmatt(exe, dir, `convert ${importFile} to course_model.brres --patch`, "course_model.brres");
       patched = new Uint8Array(await readFile(join(dir, "course_model.brres")));

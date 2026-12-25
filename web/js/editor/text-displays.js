@@ -226,6 +226,14 @@ export const DISPLAY_ARCHIVES = {
   mainMenu: ['Title.szs'], pressStart: ['Title.szs'], awardMessage: ['Award.szs'], ghostMessage: ['Race.szs'], liveMessage: ['Race.szs'], genericRaceWindow: ['Race.szs'], raceIntro: ['Race.szs'], pauseMenu: ['Race.szs'], afterRaceMenu: ['Race.szs'], raceMessage: ['Race.szs'], raceCountdown: ['Race.szs'], raceStatus: ['Race.szs'], resultPosition: ['Race.szs'], controllerHelp: ['Race.szs'] };
 export const archivesFor = (display) => display === 'font' ? ['Font.szs'] : ['Font.szs', ...(DISPLAY_ARCHIVES[display] || ['MenuSingle.szs'])];
 
+// Pages of buttons in a race: their name, the control, and the message of each button by variant.
+export const PAUSE = {
+  pauseGP: ['Pause menu: Grand Prix', 'PauseMenuGrandPrix', { ButtonContinue: 0x3eb, ButtonQuit: 0x3ec }],
+  pauseVS: ['Pause menu: VS race', 'PauseMenuVS', { ButtonContinue: 0x3eb, ButtonQuit: 0x3ec }],
+  pauseTT: ['Pause menu: Time Trials', 'PauseMenuTimeAttack', { ButtonContinue: 0x3eb, ButtonRestart: 0x3ef, ButtonChangeCourse: 0x3ed, ButtonChangeCharacter: 0x3ee, ButtonQuit: 0x3ec }],
+  afterTT: ['After the race: Time Trials', 'AfterMenuTimeAttack', { ButtonRestart: 0x3ef, ButtonChangeCourse: 0x3ed, ButtonChangeCharacter: 0x3ee, ButtonReplay: 0x3f4, ButtonRanking: 0x3f7, ButtonQuit: 0x3ec }],
+};
+
 const button = (t) => ({ text: t, text_shadow: t, text_light_01: t, text_light_02: t });
 const backdropTiles = new WeakMap();
 
@@ -559,7 +567,13 @@ export function drawDisplay(assets, ctx, display, { file, id, text, lookup, prev
   if (display === 'pauseMenu') {
     raceBackdrop();
     ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(0, 0, W, H);
-    assets.drawControl(ctx, 'button', 'PauseMenuGrandPrix', 'ButtonContinue', { anims: ['select@end'], text: { text: shown, text_light_01: shown } });
+    // The whole menu, with the button of this message chosen. The other menus of the race have the last few alone.
+    const [, control, rows] = PAUSE.pauseTT, own = file === 'Race' && Object.keys(rows).find((variant) => rows[variant] === id);
+    if (!own) assets.drawControl(ctx, 'button', control, 'ButtonContinue', { anims: ['select@end'], text: button(shown) });
+    else for (const [variant, msg] of Object.entries(rows)) {
+      const label = variant === own ? shown : sizedGameText(lookup('Race', msg) ?? '');
+      assets.drawControl(ctx, 'button', control, variant, { anims: [variant === own ? 'select@end' : 'free'], text: button(label) });
+    }
     return;
   }
 

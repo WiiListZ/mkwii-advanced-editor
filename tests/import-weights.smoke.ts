@@ -72,7 +72,9 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
   const twiceBytes = await import3DModel(converted, source, [1000, 100, 0]);
   const twice = parseBRRES(twiceBytes);
   const next = twice.models.find((m: any) => m.name === model.name);
-  if (next.weights.size <= model.weights.size || twice.chr.size <= parsed.chr.size || twice.textures.size <= parsed.textures.size)
+  // The game plays one bone animation on a track: that of the second model is joined to that of the first.
+  const animated = (file: any) => [...file.chr.values()].reduce((sum: number, chr: any) => sum + chr.bones.size, 0);
+  if (next.weights.size <= model.weights.size || twice.chr.size !== 1 || animated(twice) <= animated(parsed) || twice.textures.size <= parsed.textures.size)
     throw new Error('Repeated animated import lost weights, an animation or its own texture');
   if (new Set(next.materials.map((m: any) => m.name)).size !== next.materials.length) throw new Error('Repeated animated import duplicated material names');
   console.log('ok repeated animated imports keep independent materials, textures and animations');

@@ -1,6 +1,8 @@
 // NW4R 2D layouts of the game menus (Scene/UI/*.szs): BRLYT layouts, TPL textures, BRLAN
 // animations and Mario Kart Wii's BRCTR control files, read to draw the menu screens.
 
+import { encodeTextureLevels, INDEXED_FORMATS, replaceIndexedTexture } from './brres.js';
+
 class View {
   constructor(d) { this.d = d; this.v = new DataView(d.buffer, d.byteOffset, d.byteLength); }
   u8(o) { return this.d[o]; }
@@ -27,7 +29,7 @@ const rgba16 = (r, o) => [r.s16(o), r.s16(o + 2), r.s16(o + 4), r.s16(o + 6)];
 
 function parseMaterial(r, o) {
   const m = {
-    name: r.str(o, 20),
+    offset: o, name: r.str(o, 20),
     black: rgba16(r, o + 0x14), white: rgba16(r, o + 0x1c), color2: rgba16(r, o + 0x24),
     konst: [0, 1, 2, 3].map((i) => rgba8(r, o + 0x2c + i * 4)),
   };
@@ -55,8 +57,8 @@ function parseMaterial(r, o) {
 function paneBase(r, o, kind) {
   const flags = r.u8(o + 8);
   return {
-    kind, children: [],
-    visible: !!(flags & 1), influencedAlpha: !!(flags & 2),
+    kind, offset: o, children: [],
+    visible: !!(flags & 1), influencedAlpha: !!(flags & 2), keepsShape: !!(flags & 4),
     origin: r.u8(o + 9), alpha: r.u8(o + 10),
     name: r.str(o + 12, 16), userData: r.str(o + 28, 8),
     trans: [r.f32(o + 0x24), r.f32(o + 0x28), r.f32(o + 0x2c)],
@@ -117,6 +119,7 @@ export function parseBRLYT(data) {
         pane.inflation = { l: r.f32(p), r: r.f32(p + 4), t: r.f32(p + 8), b: r.f32(p + 12) };
         const frameCount = r.u8(p + 16), content = r.u32(p + 20), frames = r.u32(p + 24);
         pane.content = quad(r, o + content);
+        pane.contentAt = o + content;
         pane.frames = [];
         for (let i = 0; i < frameCount; i++) {
           const f = o + r.u32(o + frames + i * 4);
@@ -167,11 +170,25 @@ export function parseTPL(data) {
           : [((v >> 8) & 15) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17, ((v >> 12) & 7) * 255 / 7];
         colors.set(c.map(Math.round), k * 4);
       }
-      palette = { colors };
+      palette = { colors, count: n, format: fmt, dataOffset: at };
     }
     images.push({ image, palette });
   }
   return images;
+}
+
+// The same TPL with other pixels: size, format and number of colours stay, so it takes as much memory in the game.
+export function replaceTPL(data, rgba) {
+  const [{ image, palette }] = parseTPL(data), { width, height, format, dataOffset } = image;
+  if (rgba.length !== width * height * 4) throw new Error(`The picture must be ${width}×${height}`);
+  if (INDEXED_FORMATS.includes(format)) {
+    if (!palette) throw new Error('This picture has no colours of its own');
+    // Described as in a model file: one texture with a palette only it uses.
+    return replaceIndexedTexture(data, { models: [], palettes: new Map([['picture', { ...palette, name: 'picture' }]]) }, { name: 'picture', width, height, format, dataOffset, offset: 0, size: data.length, mipmaps: 1 }, rgba);
+  }
+  const out = data.slice();
+  encodeTextureLevels(out, dataOffset, out.length, rgba, width, height, format, 1);
+  return out;
 }
 
 // BRLAN: pane and material animations. Only what is needed to pose a layout at one frame.
@@ -204,7 +221,7 @@ export function parseBRLAN(data) {
             const index = r.u8(a), target = r.u8(a + 1), dataType = r.u8(a + 2), keyCount = r.u16(a + 4), keys = [];
             const first = a + r.u32(a + 8);
             for (let j = 0; j < keyCount; j++) {
-              if (dataType === 2) { const q = first + j * 12; keys.push({ frame: r.f32(q), value: r.f32(q + 4), slope: r.f32(q + 8) }); }
+              if (dataType === 2) { const q = first + j * 12; keys.push({ frame: r.f32(q), value: r.f32(q + 4), slope: r.f32(q + 8), at: q + 4 }); }
               else { const q = first + j * 8; keys.push({ frame: r.f32(q), value: r.u16(q + 4), step: true }); }
             }
             entry.tags.push({ type, index, target, keys });
@@ -227,7 +244,7 @@ export function keyValue(keys, frame) {
   for (let i = 0; i + 1 < keys.length; i++) {
     const a = keys[i], b = keys[i + 1];
     if (frame < a.frame || frame > b.frame) continue;
-    if (a.step || b.step) return a.value;
+    if (a.step || b.step) { if (frame === b.frame) continue; return a.value; }
     const len = b.frame - a.frame;
     if (len <= 0) return b.value;
     const t = (frame - a.frame) / len, t2 = t * t, t3 = t2 * t;
@@ -251,7 +268,7 @@ export function parseBRCTR(data) {
   for (let i = 0; i < count; i++) {
     const v = first + i * 0x3c;
     const set = (q) => ({ x: r.f32(q), y: r.f32(q + 4), z: r.f32(q + 8), sx: r.f32(q + 12), sy: r.f32(q + 16) });
-    ctrl.variants.push({ name: name(r.u16(v)), standard: set(v + 12), wide: set(v + 32) });
+    ctrl.variants.push({ name: name(r.u16(v)), offset: v, standard: set(v + 12), wide: set(v + 32) });
   }
   return ctrl;
 }

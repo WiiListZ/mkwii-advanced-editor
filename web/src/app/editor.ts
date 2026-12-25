@@ -3746,6 +3746,7 @@ export class Editor {
       case "preferences": return this.cmd("settingsDialog");
       case "settingsDialog": return dialogs.open("settings");
       case "gameText": return dialogs.open("gameText", { search: "" });
+      case "gameScreens": return dialogs.open("gameScreens");
       case "cups": return dialogs.open("cups", {});
       case "thp": return dialogs.open("thp", {});
       case "trackNameText": {

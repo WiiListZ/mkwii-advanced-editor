@@ -2,7 +2,7 @@ import * as React from "react";
 import {
   Archive, ArrowDownToDot, CarFront, ArrowDownToLine, ArrowLeftRight, AudioLines, BookOpen, Box, Boxes, BrickWall, Bug, ChevronDown, ChevronLeft, ChevronRight,
   CircleHelp, Clapperboard, Cloud, Flame, ClipboardPaste, Compass, Copy, CopyPlus, Crosshair, Eye, FileOutput, FilePlus2, FileText, FileX, Flag, FlipHorizontal2,
-  FolderCog, FolderOpen, Github, GraduationCap, History, House, Image as ImageIcon, ImageOff, ImagePlus, Import, Info, Keyboard, Languages, Layers,
+  FolderCog, FolderOpen, Github, GraduationCap, History, House, Image as ImageIcon, ImageOff, ImagePlus, Import, Info, Keyboard, Languages, Layers, LayoutTemplate,
   Lightbulb, Link, ListChecks, ListOrdered, Map as MapIcon, MapPin, Maximize, Minus, Mountain, PackageOpen, PackagePlus, Paintbrush, Pencil, Play, Plus, Puzzle, Redo2, Route, Save, SaveAll,
   Settings as SettingsIcon, Shapes, SlidersHorizontal, ShieldCheck, Sparkles, Square, SquareX, StretchHorizontal, Trash2, Undo2, Video, X,
   ScrollText, Download, Trophy,
@@ -335,6 +335,7 @@ export function TitleBar() {
             <MenubarItem onSelect={cmd("cups")}><Trophy /> Cups and tracks…</MenubarItem>
             <MenubarItem onSelect={cmd("thp")}><Clapperboard /> Preview videos (THP)…</MenubarItem>
             <MenubarItem onSelect={cmd("gameText")}><Languages /> Game text (menus, names)…</MenubarItem>
+            <MenubarItem onSelect={cmd("gameScreens")}><LayoutTemplate /> Game screens (beta)…</MenubarItem>
             <MenubarItem onSelect={cmd("audio")}><AudioLines /> Sounds and music…</MenubarItem>
             <MenubarItem onSelect={cmd("assets")}><Box /> Characters and models…</MenubarItem>
             {!home && <MenubarItem onSelect={cmd("trackObjects")} disabled={!d.szs}><Boxes /> Track objects of this track…</MenubarItem>}

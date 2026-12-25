@@ -60,6 +60,12 @@ try {
   });
   browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], protocolTimeout: 240000 });
   const page = await browser.newPage();
+  // The messages of what was done before are not part of a picture: hidden while it is taken.
+  const take = page.screenshot.bind(page);
+  (page as any).screenshot = async (options: any) => {
+    const style = await page.addStyleTag({ content: "[data-sonner-toaster] { visibility: hidden !important; }" });
+    try { return await take(options); } finally { await style.evaluate((e: any) => e.remove()); }
+  };
   await page.setViewport({ width: 1500, height: 940, deviceScaleFactor: 1 });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   // File dialogs: the mod to open, the track file and the icon picture.
@@ -258,3 +264,4 @@ try {
   if (!resolve(temp).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe temporary path");
   rmSync(temp, { recursive: true, force: true });
 }
+process.exit(0);

@@ -42,7 +42,7 @@ function srtTransform(srt) {
   };
 }
 
-const originOffset = (origin, w, h) => {
+export const originOffset = (origin, w, h) => {
   const hx = origin % 3, vy = Math.floor(origin / 3);
   // Box of the pane relative to its position, y up: left/top edges.
   return [hx === 0 ? 0 : hx === 1 ? -w / 2 : -w, vy === 0 ? 0 : vy === 1 ? h / 2 : h];
@@ -66,9 +66,16 @@ export class LayoutRenderer {
 
   // pose: { panes: Map(name -> props), materials: Map(name -> props) } from posed()
   // overrides: { text: { pane: string }, texture: { material: textureName }, hide: Set, show: Set }
-  draw(ctx, layout, { x = 0, y = 0, scale = 1, alpha = 1, pose = null, overrides = {} } = {}) {
-    const k = ctx.canvas.width / 608;
-    const base = new DOMMatrix().translate(ctx.canvas.width / 2, ctx.canvas.height / 2).scale(k, -k).translate(x, y).scale(scale, scale);
+  // trace: a list that gets every pane drawn, with where it is on the canvas and its pictures (for the screen editor);
+  // control: what they are part of, noted with each. stretch: the screen is 608 wide whatever the width of the
+  // canvas, as the menus are on a 16:9 television; the pieces marked for it keep their shape.
+  draw(ctx, layout, { x = 0, y = 0, scale = 1, scaleY = scale, alpha = 1, pose = null, overrides = {}, trace = null, control = null, stretch = false } = {}) {
+    // Screens are 456 units high, and 608 or (the race on a 16:9 television) 832 wide.
+    const k = ctx.canvas.height / 456, across = stretch ? ctx.canvas.width / 608 : k;
+    this.shape = k / across;
+    this.trace = trace;
+    this.control = control;
+    const base = new DOMMatrix().translate(ctx.canvas.width / 2, ctx.canvas.height / 2).scale(across, -k).translate(x, y).scale(scale, scaleY);
     this.layout = layout;
     this.pose = pose;
     this.overrides = overrides;
@@ -98,8 +105,10 @@ export class LayoutRenderer {
     const m = new DOMMatrix(parent.toString())
       .translate(props.trans[0], props.trans[1])
       .rotate(props.rot[2])
-      .scale(props.scale[0], props.scale[1]);
+      .scale(props.scale[0] * (pane.keepsShape ? this.shape : 1), props.scale[1]);
     const alpha = (props.alpha / 255) * (influence ? parentAlpha : 1);
+    this.traced = this.trace && { pane, control: this.control, matrix: m, size: props.size, alpha, pictures: new Set() };
+    if (this.traced) this.trace.push(this.traced);
     if (alpha > 0.001) {
       if (pane.kind === 'pic') this.drawQuad(ctx, m, pane, props, pane, alpha);
       else if (pane.kind === 'wnd') this.drawWindow(ctx, m, pane, props, alpha);
@@ -124,12 +133,13 @@ export class LayoutRenderer {
     // Overrides by material name or by the texture the layout uses (the game swaps icons at runtime).
     const baseName = texEntry && (mat.textureNames?.[0] || this.layout.textures[texEntry.index]);
     const texName = texEntry && (this.overrides.texture?.[mat.name] || this.overrides.texture?.[baseName] || baseName);
+    if (texName) this.traced?.pictures.add(texName);
     const tex = texName ? this.getTexture(texName) : null;
     const sample = tex ? sampler(tex) : null;
     const srt = srtTransform(mat?.srts?.[0]);
     const uvs = uvsOverride || quad.uvs?.[0] || [[0, 0], [1, 0], [0, 1], [1, 1]];
     const black = mat?.black || [0, 0, 0, 0], white = mat?.white || [255, 255, 255, 255], mc = mat?.matColor || [255, 255, 255, 255];
-    const key = JSON.stringify(['q', pw, ph, colors, black, white, mc, texName, texEntry?.wrapS, texEntry?.wrapT, mat?.srts?.[0], uvs, alpha]);
+    const key = JSON.stringify(['q', pw, ph, colors, black, white, mc, tex?.id ?? texName, texEntry?.wrapS, texEntry?.wrapT, mat?.srts?.[0], uvs, alpha]);
     const cached = this.rasters.get(key);
     if (cached) { this.blit(ctx, m, cached, rect, blendOp(mat)); return; }
     const img = new ImageData(pw, ph);

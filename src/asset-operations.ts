@@ -1,6 +1,3 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
 import { attachCHR0, type ImportedAnimation } from "./chr0-import.ts";
 // @ts-ignore Shared Wii format reader used by the frontend.
 import { evalTrack, parseBRRES, setCHR0Loop } from "../web/js/formats/brres.js";
@@ -27,17 +24,9 @@ export async function importResourceAnimation(target: Uint8Array, donor: Uint8Ar
   }
   if (!Object.keys(bones).length) throw new Error("The animation has no bones matching this model");
   const animation: ImportedAnimation = { name, frames: chr.frames, bones };
-  const dir = await mkdtemp(join(tmpdir(), "mkwii-asset-animation-"));
-  try {
-    let result = await attachCHR0(target, animation, dir);
-    if (!chr.loop) {
-      const added = [...parseBRRES(result).chr.keys()].find((key) => !destination.chr.has(key));
-      if (!added) throw new Error("Imported animation not found in the result");
-      result = setCHR0Loop(result, added, false);
-    }
-    return result;
-  } finally {
-    if (!resolve(dir).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe temporary animation directory");
-    await rm(dir, { recursive: true, force: true });
-  }
+  const result = await attachCHR0(target, animation);
+  if (chr.loop) return result;
+  const added = [...parseBRRES(result).chr.keys()].find((key) => !destination.chr.has(key));
+  if (!added) throw new Error("Imported animation not found in the result");
+  return setCHR0Loop(result, added, false);
 }

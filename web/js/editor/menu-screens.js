@@ -18,6 +18,13 @@ export class MenuAssets {
     this.textures = new Map();
     this.fonts = new Map();
     this.parsed = new Map();
+    // Files changed in the screen editor, by path: they take the place of the archives' own.
+    this.changed = new Map();
+    // Whether the controls are placed as on a 16:9 television; every pane drawn is noted in `trace`, when there is one.
+    this.wide = false;
+    this.stretch = false; // see LayoutRenderer.draw
+    this.trace = null;
+    this.textureId = 0;
     this.renderer = new LayoutRenderer({
       textures: (n) => this.texture(n), fonts: (n) => this.font(n),
       fallbackFonts: () => ['kart_kanji_font.brfnt', 'tt_kart_extension_font.brfnt'].map((n) => this.font(n)),
@@ -37,15 +44,31 @@ export class MenuAssets {
     }
   }
 
-  file(path) {
+  // The file with this path, or (by name alone) the first one called so in any folder: its archive and its path.
+  locate(path) {
     const lower = path.toLowerCase();
     let found = null;
-    for (const files of this.archives.values()) {
+    for (const [archive, files] of this.archives) {
       if (!files) continue;
-      if (files.has(lower)) found = files.get(lower);
-      else if (!found) for (const [p, d] of files) if (p.endsWith('/' + lower)) { found = d; break; }
+      if (files.has(lower)) found = { archive, path: lower };
+      else if (!found) for (const p of files.keys()) if (p.endsWith('/' + lower)) { found = { archive, path: p }; break; }
     }
     return found;
+  }
+  original(path) { const at = this.locate(path); return at ? this.archives.get(at.archive).get(at.path) : null; }
+  file(path) { const at = this.locate(path); return at ? this.changed.get(at.path) ?? this.archives.get(at.archive).get(at.path) : null; }
+
+  // The paths of every file of the archives loaded.
+  paths() { return [...new Set([...this.archives.values()].filter(Boolean).flatMap((files) => [...files.keys()]))]; }
+
+  // Puts changed files (path → bytes) in place of the archives' own; what was read from the ones that differ is read again.
+  setChanged(files) {
+    for (const path of new Set([...this.changed.keys(), ...files.keys()])) {
+      if (this.changed.get(path) === files.get(path)) continue;
+      this.parsed.delete(path);
+      this.textures.delete(path);
+    }
+    this.changed = files;
   }
 
   get(path, parse) {
@@ -63,17 +86,23 @@ export class MenuAssets {
   anim(path) { return this.get(path, parseBRLAN); }
   ctrl(path) { return this.get(path, parseBRCTR); }
 
+  // Where a texture of a layout is: in the folder of its own control first, since others can have one with the same name.
+  texturePath(name, folder = this.folder) {
+    return (folder && this.locate(`${folder}/timg/${name}`)?.path) || this.locate(name)?.path || name.toLowerCase();
+  }
+
   texture(name) {
-    if (this.textures.has(name)) return this.textures.get(name);
+    const path = this.texturePath(name);
+    if (this.textures.has(path)) return this.textures.get(path);
     let tex = null;
-    const data = this.file(name);
+    const data = this.file(path);
     if (data) {
       try {
         const [{ image, palette }] = parseTPL(data);
-        tex = { width: image.width, height: image.height, rgba: decodeTexture(image, palette) };
+        tex = { id: ++this.textureId, width: image.width, height: image.height, rgba: decodeTexture(image, palette) };
       } catch (e) { console.warn(`Could not decode ${name}:`, e); }
     }
-    this.textures.set(name, tex);
+    this.textures.set(path, tex);
     return tex;
   }
 
@@ -92,7 +121,8 @@ export class MenuAssets {
     const ctrl = this.ctrl(`${folder}/ctrl/${ctrlName}.brctr`);
     // No variant: the layout at the origin (the caller places it).
     const v = variant === null ? null : ctrl?.variants.find((x) => x.name === variant) || ctrl?.variants[0];
-    return v ? { x: v.standard.x, y: v.standard.y, scale: v.standard.sx } : { x: 0, y: 0, scale: 1 };
+    const at = v && (this.wide ? v.wide : v.standard);
+    return at ? { x: at.x, y: at.y, scale: at.sx, scaleY: at.sy } : { x: 0, y: 0, scale: 1, scaleY: 1 };
   }
 
   // A control attached by the game to a named pane in another layout (e.g. the controller
@@ -123,20 +153,24 @@ export class MenuAssets {
     if (!layout) return false;
     const place = this.place(folder, ctrlName, variant);
     const prefix = `${folder}/anim/${ctrl.layout}_`;
+    // The variant that places it: the one asked for, or the first when there is no such one; none when the caller places it.
+    const placed = variant === null ? null : ctrl.variants.find((v) => v.name === variant) || ctrl.variants[0] || null;
+    this.folder = folder;
     this.drawLayout(ctx, layout, {
-      x: place.x * (at?.scale ?? 1) + (at?.x ?? 0), y: place.y * (at?.scale ?? 1) + (at?.y ?? 0), scale: place.scale * (at?.scale ?? 1),
+      control: { folder, name: ctrlName, layout: ctrl.layout, variant: placed?.name ?? null, path: `${folder}/ctrl/${ctrlName}.brctr`.toLowerCase(), layoutPath: `${folder}/blyt/${ctrl.layout}.brlyt`.toLowerCase(), by: at?.scale ?? 1 },
+      x: place.x * (at?.scale ?? 1) + (at?.x ?? 0), y: place.y * (at?.scale ?? 1) + (at?.y ?? 0), scale: place.scale * (at?.scale ?? 1), scaleY: place.scaleY * (at?.scaleY ?? at?.scale ?? 1),
       anims: anims.map((a) => (a.includes('/') ? a : `${prefix}${a.replace(/@.*$/, '')}.brlan${a.match(/@.*$/)?.[0] ?? ''}`)), text, texture, hide, show, frame, unlimitedText,
     });
     return true;
   }
 
-  drawLayout(ctx, layout, { x = 0, y = 0, scale = 1, folder = '', anims = [], text = {}, texture = {}, hide = [], show = [], frame = 0, unlimitedText = false } = {}) {
+  drawLayout(ctx, layout, { x = 0, y = 0, scale = 1, scaleY = scale, control = null, folder = '', anims = [], text = {}, texture = {}, hide = [], show = [], frame = 0, unlimitedText = false } = {}) {
     // "name@end" poses an animation at its last frame (a settled state), "name@12" at frame 12.
     const poses = anims.map((spec) => {
       const [path, at] = spec.split('@');
       const anim = this.anim(path.includes('/') ? path : `${folder}/anim/${path}`);
       return { anim, frame: at === 'end' ? anim?.frames ?? 0 : at ? Number(at) : frame };
     }).filter((a) => a.anim);
-    this.renderer.draw(ctx, layout, { x, y, scale, pose: posed(layout, poses), overrides: { text, texture, hide: new Set(hide), show: new Set(show), unlimitedText } });
+    this.renderer.draw(ctx, layout, { x, y, scale, scaleY, control, trace: this.trace, stretch: this.stretch, pose: posed(layout, poses), overrides: { text, texture, hide: new Set(hide), show: new Set(show), unlimitedText } });
   }
 }

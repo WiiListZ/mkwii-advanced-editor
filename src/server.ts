@@ -420,22 +420,16 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
 
     case "add-parent-bones": {
       if (req.method !== "POST") return json({ error: "POST required" }, 405);
-      const dir = await mkdtemp(join(tmpdir(), "mkwii-parent-bones-"));
-      try {
-        const bones = JSON.parse(url.searchParams.get("bones") || "[]");
-        if (!Array.isArray(bones) || !bones.length || !bones.every((name) => typeof name === "string")) throw new Error("No bones given");
-        const result = await addParentBones(new Uint8Array(await req.arrayBuffer()), url.searchParams.get("model") || "", bones, dir);
-        return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
-      } finally { await rm(dir, { recursive: true, force: true }); }
+      const bones = JSON.parse(url.searchParams.get("bones") || "[]");
+      if (!Array.isArray(bones) || !bones.length || !bones.every((name) => typeof name === "string")) throw new Error("No bones given");
+      const result = await addParentBones(new Uint8Array(await req.arrayBuffer()), url.searchParams.get("model") || "", bones);
+      return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
     }
 
     case "delete-animation": {
       if (req.method !== "POST") return json({ error: "POST required" }, 405);
-      const dir = await mkdtemp(join(tmpdir(), "mkwii-chr-remove-"));
-      try {
-        const result = await removeCHR0(new Uint8Array(await req.arrayBuffer()), url.searchParams.get("name") || "", dir);
-        return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
-      } finally { await rm(dir, { recursive: true, force: true }); }
+      const result = await removeCHR0(new Uint8Array(await req.arrayBuffer()), url.searchParams.get("name") || "");
+      return new Response(binary(result), { headers: { "content-type": "application/octet-stream" } });
     }
 
     case "import-resource-animation": {

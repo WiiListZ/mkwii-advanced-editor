@@ -32,6 +32,7 @@ const copy = (...parts: string[]) => {
 copy("Race", "Common.szs");
 for (const t of ["beginner_course", "farm_course", "kinoko_course", "factory_course", "castle_course", "shopping_course", "boardcross_course", "truck_course"])
   for (const suffix of ["", "_d"]) copy("Race", "Course", `${t}${suffix}.szs`);
+copy("sound", "revo_kart.brsar");
 for (const f of readdirSync(join(game, "sound", "strm"))) if (/^(n_Circuit32|n_Shopping32|n_Farm)_/i.test(f)) copy("sound", "strm", f);
 for (const f of readdirSync(join(game, "Scene", "UI"))) if (/_[A-Z]\.szs$/i.test(f) || /^(Font|MenuSingle)\.szs$/i.test(f)) copy("Scene", "UI", f);
 for (const f of ["kinoko.thp", "flower.thp", "cup_select.thp"]) copy("thp", "course", f);
@@ -74,6 +75,12 @@ try {
   });
   browser = await puppeteer.launch({ executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], protocolTimeout: 700000 });
   const page = await browser.newPage();
+  // The messages of what was done before are not part of a picture: hidden while it is taken.
+  const take = page.screenshot.bind(page);
+  (page as any).screenshot = async (options: any) => {
+    const style = await page.addStyleTag({ content: "[data-sonner-toaster] { visibility: hidden !important; }" });
+    try { return await take(options); } finally { await style.evaluate((e: any) => e.remove()); }
+  };
   await page.setViewport({ width: 1500, height: 940, deviceScaleFactor: 1 });
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   await page.setRequestInterception(true);

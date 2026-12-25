@@ -24,7 +24,7 @@ export function useActivityNote(text: string | null) {
 }
 const DIALOG_ACTIVITY: Record<string, string> = {
   audio: "Editing music and sounds", effects: "Editing effects", params: "Editing game parameters", minimap: "Editing the minimap",
-  gameText: "Editing the game's text", cups: "Arranging cups and tracks", cupsApply: "Arranging cups and tracks", thp: "Editing preview videos",
+  gameText: "Editing the game's text", gameScreens: "Editing the game's screens", cups: "Arranging cups and tracks", cupsApply: "Arranging cups and tracks", thp: "Editing preview videos",
   generator: "Creating a new track", sky: "Editing the sky", fog: "Editing the fog", materials: "Editing materials",
   textureEditor: "Editing textures", objectTextureEditor: "Editing textures", assetTextureEditor: "Editing textures", objectAppearance: "Editing an object's look",
   skeletonEditor: "Editing a skeleton", sculpt: "Sculpting the track", primitive: "Adding shapes", ghosts: "Working with ghosts",

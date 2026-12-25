@@ -9,8 +9,7 @@ import { buildBMG, parseBMG } from "../../js/formats/bmg.js";
 import { parseKMP } from "../../js/formats/kmp.js";
 import { buildU8, findFile, isU8, listFiles, parseU8, setFilePath } from "../../js/formats/u8.js";
 import { isYaz0, yaz0Decompress } from "../../js/formats/yaz0.js";
-import { parseTPL } from "../../js/formats/brlyt.js";
-import { encodeTextureLevels } from "../../js/formats/brres.js";
+import { parseTPL, replaceTPL } from "../../js/formats/brlyt.js";
 import { editor } from "./editor";
 import { dialogs } from "./dialogs-store";
 import { toast } from "sonner";
@@ -364,11 +363,7 @@ export async function pictureAsTPL(base: Uint8Array, picture: Uint8Array) {
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, (image.width - bitmap.width * scale) / 2, (image.height - bitmap.height * scale) / 2, bitmap.width * scale, bitmap.height * scale);
   const rgba = new Uint8Array(ctx.getImageData(0, 0, image.width, image.height).data.buffer);
-  const out = base.slice();
-  const view = new DataView(out.buffer);
-  const dataOffset = view.getUint32(view.getUint32(view.getUint32(8)) + 8); // table -> image header -> data
-  encodeTextureLevels(out, dataOffset, out.length, rgba, image.width, image.height, image.format, 1);
-  return out;
+  return replaceTPL(base, rgba);
 }
 
 // One line per change, for the confirmation window and the backup's label.

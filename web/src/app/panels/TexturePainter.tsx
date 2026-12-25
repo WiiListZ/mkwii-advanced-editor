@@ -1,9 +1,10 @@
 import * as React from "react";
-import { Eraser, ImagePlus, Layers, Move, Paintbrush, Pipette, Redo2, Save, Scaling, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { Check, Eraser, FlipHorizontal2, FlipVertical2, ImagePlus, Layers, Move, Paintbrush, Pipette, Redo2, RotateCw, Save, Scaling, SlidersHorizontal, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { api, FILTERS } from "../../../js/api.js";
 import { parseBRRES, TEXTURE_FORMATS, textureRGBA } from "../../../js/formats/brres.js";
+import { adjustColours, isAdjusted, NO_ADJUSTMENT, turned } from "../../../js/editor/picture-adjust.js";
 import { dialogs } from "../dialogs-store";
 import { editor } from "../editor";
 import { useEditHistory, useHistoryKeys } from "../edit-history";
@@ -42,12 +43,14 @@ const HANDLE_CURSOR: Record<Handle, string> = { move: "move", n: "ns-resize", s:
 // Leaving with unsaved strokes puts the saved texture back in the 3D preview.
 // animate: where this BRRES texture is (see Editor.animatedTextureFromImage), so that an animated GIF
 // becomes an animated texture there; without it a GIF gives its first frame.
+// steps: with onCommit, the Undo and Redo of the window that keeps the changes (without it, the track's).
 // saveAtBottom: Save texture at the bottom right (in a window of its own) rather than in the toolbar.
-export function TexturePainter({ name, bytes: savedBytes, tall = false, originalKey = name, onPreview, onCommit, decode, staged, onDirtyChange, animate, saveAtBottom = false }: {
+export function TexturePainter({ name, bytes: savedBytes, tall = false, originalKey = name, onPreview, onCommit, decode, staged, onDirtyChange, animate, saveAtBottom = false, steps }: {
   name: string; bytes: Uint8Array; tall?: boolean; originalKey?: string; saveAtBottom?: boolean;
   animate?: { kind: "course" | "sky" | "object" | "model"; resource?: string };
   onPreview?: (pixels: Uint8ClampedArray) => void;
   onCommit?: (pixels: Uint8ClampedArray) => boolean;
+  steps?: { undo: () => void; redo: () => void; canUndo: boolean; canRedo: boolean };
   decode?: (bytes: Uint8Array, name: string) => { width: number; height: number; format: number; pixels: Uint8ClampedArray } | null;
   staged?: { encode: (bytes: Uint8Array, pixels: Uint8ClampedArray) => Uint8Array; save: (bytes: Uint8Array) => boolean | void };
   onDirtyChange?: (dirty: boolean) => void;
@@ -95,6 +98,8 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
   const [eraser, setEraser] = React.useState(false);
   const [picking, setPicking] = React.useState(false);
   const [zoom, setZoom] = React.useState(0);
+  // Colours being tried on the whole texture (null: not adjusting); in the texture only once applied.
+  const [adjust, setAdjust] = React.useState<typeof NO_ADJUSTMENT | null>(null);
   const [moving, setMoving] = React.useState(false); // "Move overlay" tool
   const [overlay, setOverlayState] = React.useState<Overlay | null>(null);
   const overlayRef = React.useRef<Overlay | null>(null);
@@ -131,6 +136,7 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
     if (staged) (onPreview || ((pixels: Uint8ClampedArray) => editor.previewSelectedTexture(name, pixels)))(source.pixels);
     setOverlay(layered && base === layered.base ? { ...layered.overlay } : null);
     savedPixels.current = base;
+    setAdjust((now) => now && NO_ADJUSTMENT);
     return () => {
       if (previewFrame.current !== null) cancelAnimationFrame(previewFrame.current);
       previewFrame.current = null;
@@ -245,6 +251,11 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
     if (restored) showPreview(restored);
     return false;
   };
+  const putBase = (pixels: Uint8ClampedArray) => canvas.current?.getContext("2d", { willReadFrequently: true })?.putImageData(new ImageData(new Uint8ClampedArray(pixels), source.width, source.height), 0, 0);
+  const tryColours = (values: typeof NO_ADJUSTMENT) => { if (!savedPixels.current) return; setAdjust(values); putBase(adjustColours(savedPixels.current, values)); preview(); };
+  const applyColours = () => { if (adjust && isAdjusted(adjust)) commit(); };
+  const closeAdjust = () => { if (adjust && isAdjusted(adjust)) { putBase(savedPixels.current!); preview(); } setAdjust(null); };
+  const turn = (how: "mirror" | "flip" | "turn") => { if (!savedPixels.current) return; putBase(turned(savedPixels.current, source.width, source.height, how)); commit(); };
   const pickColor = (at: { x: number; y: number }) => {
     const pixels = composite();
     if (!pixels) return;
@@ -263,6 +274,8 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
     });
   };
   const draw = (next: { x: number; y: number }) => {
+    // A stroke is on the texture as it is, not on colours only being tried.
+    if (!stroke.current && adjust && isAdjusted(adjust)) { putBase(savedPixels.current!); setAdjust(NO_ADJUSTMENT); }
     const ctx = canvas.current?.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
     const last = stroke.current;
@@ -429,8 +442,26 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
         <Button size="sm" variant="secondary" title="Put a picture over the texture, to move and resize" onClick={() => loadPNG("overlay")}><Layers /> Overlay PNG…</Button>
         {staged && !decode && <Button size="sm" variant="secondary" disabled={dirty} title={dirty ? "Save or discard the strokes first" : "Change the format, the size or the mipmaps, or use an image of any size"}
           onClick={async () => { const next = await dialogs.open("textureFormat", { brres: savedBytes, name }) as Uint8Array | null; if (next) staged.save(next); }}><Scaling /> Format and size…</Button>}
+        <Button size="sm" variant={adjust ? "default" : "secondary"} aria-pressed={!!adjust} title="Hue, saturation, brightness, contrast and opacity of the whole texture" onClick={() => adjust ? closeAdjust() : setAdjust(NO_ADJUSTMENT)}><SlidersHorizontal /> Colours</Button>
+        <Button size="icon-sm" variant="secondary" aria-label="Mirror left and right" title="Mirror left and right" onClick={() => turn("mirror")}><FlipHorizontal2 /></Button>
+        <Button size="icon-sm" variant="secondary" aria-label="Flip top and bottom" title="Flip top and bottom" onClick={() => turn("flip")}><FlipVertical2 /></Button>
+        <Button size="icon-sm" variant="secondary" aria-label="Turn half way round" title="Turn half way round" onClick={() => turn("turn")}><RotateCw /></Button>
         <span className="ml-auto text-[11px] text-muted-foreground">{source.width} × {source.height} · {TEXTURE_FORMATS[source.format] || source.format}</span>
       </div>
+      {adjust && (
+        <div role="group" aria-label="Colours of the texture" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b pb-2.5 text-[11px] text-muted-foreground">
+          {([["hue", "Hue", -180, 180], ["saturation", "Saturation", -100, 100], ["brightness", "Brightness", -100, 100], ["contrast", "Contrast", -100, 100], ["opacity", "Opacity", -100, 0]] as const).map(([key, label, min, max]) => (
+            <label key={key} className="flex items-center gap-1.5">{label}
+              <input type="range" aria-label={label} min={min} max={max} value={adjust[key]} onChange={(e) => tryColours({ ...adjust, [key]: Number(e.target.value) })} className="w-24 accent-primary" />
+              <span className="w-8 tabular-nums text-foreground">{adjust[key]}</span>
+            </label>
+          ))}
+          <span className="ml-auto flex gap-1">
+            <Button size="sm" variant="ghost" onClick={closeAdjust}>Cancel</Button>
+            <Button size="sm" disabled={!isAdjusted(adjust)} onClick={applyColours}><Check /> Apply colours</Button>
+          </span>
+        </div>
+      )}
       {overlay && (
         <div className="flex flex-wrap items-center gap-1 border-b pb-2.5 text-[11px] text-muted-foreground">
           <span className="w-14 shrink-0">Overlay</span>
@@ -465,8 +496,8 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
           {!saveAtBottom && <Button size="sm" variant={dirty ? "default" : "secondary"} disabled={!dirty} onClick={saveStaged} title="Apply the painted texture (Ctrl+S)"><Save /> Save texture</Button>}
           {!saveAtBottom && dirty && <span className="text-[11px] text-muted-foreground">Unsaved</span>}
         </> : <>
-          <Button size="sm" variant="ghost" disabled={!editor.doc.undoStack.length} onClick={() => editor.cmd("undo")} title="Undo last edit (Ctrl+Z)"><Undo2 /> Undo</Button>
-          <Button size="sm" variant="ghost" disabled={!editor.doc.redoStack.length} onClick={() => editor.cmd("redo")} title="Redo last edit (Ctrl+Y)"><Redo2 /> Redo</Button>
+          <Button size="sm" variant="ghost" disabled={steps ? !steps.canUndo : !editor.doc.undoStack.length} onClick={() => steps ? steps.undo() : editor.cmd("undo")} title="Undo last edit (Ctrl+Z)"><Undo2 /> Undo</Button>
+          <Button size="sm" variant="ghost" disabled={steps ? !steps.canRedo : !editor.doc.redoStack.length} onClick={() => steps ? steps.redo() : editor.cmd("redo")} title="Redo last edit (Ctrl+Y)"><Redo2 /> Redo</Button>
         </>}
         <div className="ml-auto flex items-center gap-0.5">
           <Button size="icon-sm" variant="ghost" aria-label="Zoom out" title="Zoom out" disabled={zoom === zoomSteps[0]} onClick={() => changeZoom(-1)}><ZoomOut /></Button>
@@ -522,8 +553,8 @@ export function TexturePainter({ name, bytes: savedBytes, tall = false, original
           <div ref={brushPreview} className="pointer-events-none absolute hidden -translate-x-1/2 -translate-y-1/2 rounded-full border border-white shadow-[0_0_0_1px_#000]" />
         </div>
       </div>
-      <div className="flex items-start gap-3 text-[11px] leading-relaxed text-muted-foreground">
-        <p className="m-0 flex-1">{staged ? "Strokes stay in this window until Save texture applies them (Undo and Redo step through them); closing with unsaved strokes asks first." : onCommit ? "Paint updates the 3D object after each stroke." : "Paint updates the 3D model as you draw."} Overlay PNG places the PNG over the texture: with Move overlay, drag it to move it and drag the handles to resize it (corners keep the proportions, Shift resizes freely), whenever you want. Merge makes it part of the texture. Replace PNG replaces all the pixels; a picture larger than the texture makes it grow to a size close to the picture's. Eraser brings back the original pixels under the brush. Wheel zooms, right-drag moves around.{staged ? "" : " Save the SZS (Ctrl+S) to keep the changes."}</p>
+      <div className={`flex items-start gap-3 text-[11px] leading-relaxed text-muted-foreground ${steps && adjust ? "hidden" : ""}`}>
+        <p className="m-0 flex-1">{steps ? "Overlay PNG puts a picture on top, to move and resize; Merge makes it part of this one. Eraser brings back the original. Wheel zooms, right-drag moves around." : <>{staged ? "Strokes stay in this window until Save texture applies them (Undo and Redo step through them); closing with unsaved strokes asks first." : onCommit ? "Paint updates the 3D object after each stroke." : "Paint updates the 3D model as you draw."} Overlay PNG places the PNG over the texture: with Move overlay, drag it to move it and drag the handles to resize it (corners keep the proportions, Shift resizes freely), whenever you want. Merge makes it part of the texture. Replace PNG replaces all the pixels{decode ? "" : "; a picture larger than the texture makes it grow to a size close to the picture's"}. Eraser brings back the original pixels under the brush. Wheel zooms, right-drag moves around.{staged ? "" : " Save the SZS (Ctrl+S) to keep the changes."}</>}</p>
         <span className="shrink-0">Pixel <span ref={pixelReadout} className="tabular-nums">–</span></span>
       </div>
       {staged && saveAtBottom && <div className="flex shrink-0 items-center justify-end gap-2 border-t pt-2" data-texture-save-bar>

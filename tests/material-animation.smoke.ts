@@ -18,7 +18,7 @@ try {
     name: "Probe", frames: 2, materials: [{ name: "ef_sea",
       uv: [{ scaleX: 1, scaleY: 1, rotation: 0, transX: 0, transY: 0 }, { scaleX: 1, scaleY: 1, rotation: 0, transX: 0.5, transY: 0 }, { scaleX: 1, scaleY: 1, rotation: 0, transX: 1, transY: 0 }],
       color: [[1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1]] }],
-  }, dir);
+  });
   const after = parseBRRES(next);
   if (!after.srt.has("Probe_SRT") || !after.clr.has("Probe_CLR") || after.models[0].objects.length !== before.models[0].objects.length)
     throw new Error("SRT0/CLR0 output or model preservation failed");

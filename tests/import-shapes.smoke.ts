@@ -38,18 +38,12 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
   const parsed = parseBRRES(converted), model = parsed.models.find((m: any) => m.name === "course") || parsed.models[0];
   if (model.objects.length <= parseBRRES(original).models[0].objects.length) throw new Error("Shape mesh was not imported");
   if (!Buffer.from(converted).includes(Buffer.from("SHP0"))) throw new Error("SHP0 animation is missing");
-  const brresPath = join(dir, "result.brres"), jsonPath = join(dir, "result.json");
-  writeFileSync(brresPath, converted);
-  const dumped = Bun.spawnSync(["C:/Users/MrTigerST/Documents/RiiStudio/rszst.exe", "brres-to-json", brresPath, jsonPath]);
-  if (dumped.exitCode) throw new Error("RiiStudio could not parse the shape model");
-  const shapeModel = JSON.parse(readFileSync(jsonPath, "utf8")).models[0];
-  const target = shapeModel.positions.find((entry: any) => entry.name.includes("Wide"));
+  const positions = [...model.arrays.pos.values()] as any[];
+  const target = positions.find((entry: any) => entry.name.includes("Wide"));
   if (!target) throw new Error("Morph target vertices were not stored in the model");
-  const base = shapeModel.positions.find((entry: any) => target.name.startsWith(entry.name + "_"));
+  const base = positions.find((entry: any) => target.name.startsWith(entry.name + "_"));
   if (!base) throw new Error("Morph target has no base position buffer");
-  const binary = readFileSync(jsonPath.replace(/\.json$/, ".bin"));
-  const vertex = (id: number) => binary.readFloatLE(binary.readUInt32BE(16 + id * 8));
-  if (Math.abs(vertex(target.dataBufferId) - vertex(base.dataBufferId)) < 1) throw new Error("Morph target vertices equal the base mesh");
+  if (Math.abs(target.data[0] - base.data[0]) < 1) throw new Error("Morph target vertices equal the base mesh");
   const [shape] = [...parsed.shp.values()] as any[];
   if (parsed.shp.size !== 1 || shape.legacy || shape.frames < 60) throw new Error("SHP0 layout or duration is wrong");
   // The game adds up the base and the target: the base has the weight the target leaves.

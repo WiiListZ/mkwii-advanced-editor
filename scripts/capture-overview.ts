@@ -11,7 +11,7 @@ const settings = mkdtempSync(join(tmpdir(), "mkwii-overview-"));
 // A few recent files of the game folder, so Home shows its list (they are only listed, not opened).
 const recent = ["Race/Course/castle_course.szs", "Race/Course/shopping_course.szs", "Race/Course/farm_course.szs", "Scene/UI/MenuSingle_E.szs"]
   .map((p) => join(game, ...p.split("/"))).filter((p) => existsSync(p));
-await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, discordActivity: false, workspace: game, recent }));
+await Bun.write(join(settings, "settings.json"), JSON.stringify({ tourDone: true, tracksMovedNoticeSeen: true, discordActivity: false, workspace: game, recent }));
 const worker = new Worker(new URL("../src/server.ts", import.meta.url).href);
 let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
 try {

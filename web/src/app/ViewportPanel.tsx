@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Ghost, ArrowRight, AudioLines, Box, ChevronLeft, ChevronRight, CircleHelp, FilePlus2, Flame, FolderOpen, History, Languages, Mouse, PackagePlus, Pause, Play, Search, Settings, SlidersHorizontal, Sparkles, Trophy, Video, X, Clapperboard } from "lucide-react";
+import { Ghost, ArrowRight, AudioLines, Box, ChevronLeft, ChevronRight, CircleHelp, FilePlus2, Flame, FolderOpen, History, Languages, LayoutTemplate, Mouse, PackagePlus, Pause, Play, Search, Settings, SlidersHorizontal, Sparkles, Trophy, Video, X, Clapperboard } from "lucide-react";
 import { WorkspaceCard } from "./panels/WorkspaceCard";
 import { CommonSzsCard, ObjectDocumentationCard } from "./panels/GameFilesCards";
 import { Button } from "@/components/ui/button";
@@ -126,6 +126,7 @@ function Welcome() {
   const gameTools = [
     { icon: Clapperboard, title: "Preview videos", text: "Track previews and menu videos (THP)", cmd: "thp", detail: "Play the game's THP videos and replace a track's preview, a cup's picture or a whole menu video with a picture, a video file or another preview" },
     { icon: Languages, title: "Game text", text: "Menu and race messages, with a preview", cmd: "gameText", detail: "Edit menu and race messages with a preview of where they appear in the game" },
+    { icon: LayoutTemplate, title: "Game screens (beta)", text: "Move and restyle the race screen and menus", cmd: "gameScreens", detail: "See the race screen, the pause menu and every menu as the game shows them, and move, resize or recolour their pieces and edit their pictures" },
     { icon: AudioLines, title: "Sounds and music", text: "Listen to and replace music and effects", cmd: "audio", detail: "Listen to the game's music and sound effects and replace them with your own" },
     { icon: Box, title: "Characters and models", text: "Models, textures and animations", cmd: "assets", detail: "Edit game characters, object models, textures and animations" },
     ...(ed.workspace() ? [{ icon: Flame, title: "Effects", text: "Smoke, fire, sparks of every archive", cmd: "workspaceEffects", detail: "Edit the particle effects (smoke, fire, sparks…) of every track and archive in the game folder" }] : []),

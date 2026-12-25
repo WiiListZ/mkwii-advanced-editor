@@ -161,7 +161,9 @@ try {
   await shot("street-creator.png", 1500);
   await clickText('[role="dialog"] button', "Add road to track");
   await page.waitForFunction(() => (window as any).app.viewport.tool?.kind === "PICK", { timeout: 10000 });
-  await page.evaluate(() => { const a = (window as any).app, p = a.doc.kmp.KTPT[0].pos; a.placeAt([p[0], p[1] + 1200, p[2] + 9000]); });
+  await page.evaluate(() => { const a = (window as any).app, p = a.doc.kmp.KTPT[0].pos; const all = a.doc.kmp.ENPT.flatMap((g: any) => g.points.map((e: any) => e.pos));
+    const middle = (i: number) => (Math.min(...all.map((q: number[]) => q[i])) + Math.max(...all.map((q: number[]) => q[i]))) / 2;
+    a.placeAt([middle(0), p[1] + 1500, middle(2)]); }); // over the middle of the track, clear of the stands
   // The track's walls on the road, when there are any, are taken out.
   await page.waitForFunction(() => {
     [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent?.trim() === "Take them out")?.click();
@@ -171,7 +173,7 @@ try {
   await page.evaluate(() => {
     const a = (window as any).app, vp = a.viewport, road = a.primitiveStore().primitives.find((p: any) => p.spec.shape === "street");
     const m = road.matrix, at = [m[3], m[7], m[11]];
-    vp.controls.target.set(at[0], at[1], at[2]); vp.camera.position.set(at[0] - 15000, at[1] + 11000, at[2] - 13000); vp.camera.lookAt(at[0], at[1], at[2]); vp.controls.update(); vp.needsRender = true;
+    vp.controls.target.set(at[0], at[1], at[2]); vp.camera.position.set(at[0] - 17000, at[1] + 14000, at[2] + 15000); vp.camera.lookAt(at[0], at[1], at[2]); vp.controls.update(); vp.needsRender = true;
   });
   await quiet();
   await away();
