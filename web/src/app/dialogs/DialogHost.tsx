@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   BookOpen, BrickWall, CarFront, CircleCheck, Download, FileJson, FilePlus2, FolderOpen, GraduationCap, Keyboard, Package, Puzzle, Replace, Rocket, Trash2, Trophy,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -296,7 +297,7 @@ function FormDialog({ opts, close }: { opts: FormOptions; close: (v: any) => voi
       </DialogHeader>
       <div className="flex flex-col gap-3">
         {opts.fields.filter((f) => !f.visible || f.visible(values)).map((f) => (
-          <div key={f.key} className="grid grid-cols-1 items-center gap-x-4 gap-y-1 sm:grid-cols-[1fr_160px]">
+          <div key={f.key} className={cn("grid grid-cols-1 items-center gap-x-4 gap-y-1", f.type === "select" && f.options!.some(([, label]) => label.length > 24) ? "sm:grid-cols-[1fr_270px]" : "sm:grid-cols-[1fr_160px]")}>
             <Label className="text-[13px] text-foreground">{f.label}</Label>
             {f.type === "switch" ? <Switch checked={!!values[f.key]} onCheckedChange={(v) => set(f.key, v)} className="justify-self-end" />
               : f.type === "select" ? (
@@ -446,7 +447,7 @@ function Tutorials({ initial }: { initial?: string }) {
 function HelpDialog({ tab = "start", tutorial, close }: { tab?: string; tutorial?: string; close: (v: any) => void }) {
   return (
     <>
-      <DialogHeader><DialogTitle>Help center</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>Help center</DialogTitle><DialogDescription className="sr-only">Guides, tutorials, collision types and keyboard shortcuts of the editor</DialogDescription></DialogHeader>
       <Tabs defaultValue={tab} orientation="vertical" className="grid h-[62vh] min-h-0 grid-cols-[200px_1fr] gap-5">
         <TabsList className="h-auto flex-col items-stretch justify-start gap-1 bg-transparent p-0">
           {[["start", Rocket, "Getting started"], ["tutorials", GraduationCap, "Tutorials"], ["elements", Puzzle, "Track elements"], ["collision", BrickWall, "Collision types"], ["objectDocs", FileJson, "Object documentation"], ["keys", Keyboard, "Shortcuts"]].map(([id, Icon, label]: any) => (
@@ -600,6 +601,7 @@ function ImportObjDialog({ groups, close }: { groups: any[]; close: (v: any) => 
   const [types, setTypes] = React.useState<Record<string, number>>(() => Object.fromEntries(groups.map((g) => [g.material, guessFlag(g.material) & 0x1f])));
   const [scale, setScale] = React.useState(1);
   const [zUp, setZUp] = React.useState(false);
+  const [bothSides, setBothSides] = React.useState(false);
   return (
     <>
       <DialogHeader>
@@ -627,15 +629,17 @@ function ImportObjDialog({ groups, close }: { groups: any[]; close: (v: any) => 
       </div>
       <div className="grid grid-cols-[1fr_140px] items-center gap-x-4 gap-y-2">
         <div><Label className="text-[13px] text-foreground">Scale</Label><p className="m-0 text-xs text-muted-foreground">Tracks are large: 1 Blender meter is often exported as 100 or more.</p></div>
-        <Input type="number" step="any" value={scale} onChange={(e) => setScale(Number(e.target.value) || 1)} onKeyDown={(e) => e.stopPropagation()} />
+        <NumberField aria-label="Scale" min={.001} max={100000} value={scale} onValue={setScale} />
         <Label className="text-[13px] text-foreground">Model is Z-up</Label>
         <Switch checked={zUp} onCheckedChange={setZUp} className="justify-self-end" />
+        <div><Label className="text-[13px] text-foreground">Walls solid from both sides</Label><p className="m-0 text-xs text-muted-foreground">A wall stops karts only from the side its normal points to. Turn this on when the normals of the model are not all turned to the road.</p></div>
+        <Switch aria-label="Walls solid from both sides" checked={bothSides} onCheckedChange={setBothSides} className="justify-self-end" />
       </div>
       <DialogFooter>
         <Button variant="outline" onClick={() => close(null)}>Cancel</Button>
         <Button onClick={() => {
           const flags = Object.fromEntries(groups.map((g) => { const raw = guessFlag(g.material); const t = types[g.material]; return [g.material, (raw & 0x1f) === t ? raw : t]; }));
-          close({ flags, scale, zUp });
+          close({ flags, scale, zUp, bothSides });
         }}>Import</Button>
       </DialogFooter>
     </>
@@ -667,7 +671,7 @@ function SzsDialog({ close }: { close: (v: any) => void }) {
               f.node.data = nf.data;
               if (/course\.kmp$/i.test(f.path)) { d.kmp = parseKMP(nf.data); d.loaded(); }
               if (/course\.kcl$/i.test(f.path)) d.setKCL(parseKCL(nf.data), false);
-              if (/\.brres$/i.test(f.path)) editor.loadTrackAssets();
+              if (/\.brres$/i.test(f.path)) editor.loadTrackAssets(false);
               dirty();
             }}><Replace /></Button>
             <Button size="icon-sm" variant="ghost" title="Remove" className="text-destructive" onClick={async () => {
@@ -684,7 +688,7 @@ function SzsDialog({ close }: { close: (v: any) => void }) {
           const nf = await api.openFile(FILTERS.any, "Add file to the archive");
           if (!nf) return;
           setFile(d.szs, nf.name, nf.data);
-          if (/\.brres$/i.test(nf.name)) editor.loadTrackAssets();
+          if (/\.brres$/i.test(nf.name)) editor.loadTrackAssets(false);
           dirty();
         }}><FilePlus2 /> Add file…</Button>
         <Button onClick={() => close(true)}>Close</Button>

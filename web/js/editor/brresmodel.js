@@ -49,6 +49,13 @@ function decodedTexture(tex0, palette) {
   return rgba;
 }
 
+// What a model keeps of its file. Not enumerable: Three.js copies userData through JSON, so every copy of
+// an object would write out and read back its whole model, materials and pictures.
+export function keep(object, name, value) {
+  Object.defineProperty(object.userData, name, { value, enumerable: false, writable: true, configurable: true });
+  return value;
+}
+
 export class BrresModelBuilder {
   static tev = true; // reproduce the game's GX materials (set false for the simple look)
   static lightSets = null; // light sets of the open track (posteffect.blight)
@@ -241,14 +248,16 @@ export class BrresModelBuilder {
         }
         mesh.userData.partIndex = oi;
         mesh.userData.modelName = model.name;
-        mesh.userData.modelPart = obj;
+        keep(mesh, 'modelPart', obj);
         mesh.renderOrder = d.xlu || mat.xlu ? 2 : material.userData?.opaqueBlend ? 1 : 0;
         mesh.userData.materialName = mat.name;
         mesh.frustumCulled = !skeleton;
         group.add(mesh);
       }
     });
-    group.userData.materials = [...matCache.values()];
+    keep(group, 'materials', [...matCache.values()]);
+    // Every texture made for the model, those an animation swaps in included: freed with it.
+    keep(group, 'textures', this.textures);
     return group;
   }
 }

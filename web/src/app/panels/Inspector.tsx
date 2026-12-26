@@ -115,7 +115,7 @@ function NumberInput({ value, onCommit, int, min, max, className }: { value: num
     if (draft === null) return;
     let v = Number(draft.replace(",", "."));
     setDraft(null);
-    if (!Number.isFinite(v)) return;
+    if (!Number.isFinite(v) || !draft.trim()) return; // an emptied box keeps its value
     if (int) v = Math.round(v);
     if (min !== undefined) v = Math.max(min, v);
     if (max !== undefined) v = Math.min(max, v);
@@ -155,16 +155,18 @@ function ScrubNumber({ label, color, value, onLive, onCommit, step = 1, int, min
     const up = () => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
       editor.doc.endEdit("Edit value");
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
   };
   // The arrows and the wheel (on the focused box) step the value; one press or one turn of the
   // wheel is one edit, undone in one go.
   const nudging = React.useRef<number | null>(null);
   const nudge = (direction: number, big: boolean, count = 1) => {
-    if (nudging.current === null) { editor.doc.beginEdit(); nudging.current = value ?? 0; }
+    if (nudging.current === null || !editor.doc.pending) { editor.doc.beginEdit(); nudging.current = value ?? 0; }
     let v = nudging.current + direction * step * count * (big ? 10 : 1);
     v = int ? Math.round(v) : Math.round(v * 1000) / 1000;
     if (min !== undefined) v = Math.max(min, v);

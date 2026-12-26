@@ -51,7 +51,7 @@ function Slider({ field, value, onChange }: { field: Field; value: number; onCha
 }
 
 export function PrimitiveDialog({ close, edit }: { close: (value: any) => void; edit?: any }) {
-  const [spec, setSpec] = React.useState<any>(() => ({ ...PRIMITIVE_DEFAULTS, ...(edit?.spec || {}) }));
+  const [spec, setSpec] = React.useState<any>(() => ({ ...PRIMITIVE_DEFAULTS, both: !edit, ...(edit?.spec || {}) }));
   const [color, setColor] = React.useState(edit?.color || "#c8c8c8");
   const [collision, setCollision] = React.useState(edit ? (edit.collision === null || edit.collision === undefined ? "none" : String(edit.collision)) : "none");
   const [editable, setEditable] = React.useState(false);
@@ -144,6 +144,10 @@ export function PrimitiveDialog({ close, edit }: { close: (value: any) => void; 
         <section className="flex flex-col gap-1.5">
           <div className="text-xs font-semibold">Size and shape</div>
           {[...SIZE, ...SHAPE].filter(visible).map((field) => <Slider key={field.key} field={field} value={spec[field.key]} onChange={(value) => set(field.key, value)} />)}
+          {spec.shape === "plane" && <div className="flex flex-col gap-1 text-xs">
+            <label className="flex items-center gap-2"><Checkbox aria-label="Both sides" checked={!!spec.both} onCheckedChange={(value) => set("both", value === true)} data-primitive-both />Both sides</label>
+            <p className="m-0 text-[11px] text-muted-foreground">{spec.both ? "Seen from both sides, and its collision stops karts from either." : "Seen from the top side only; turned upright, karts go through it from behind."}</p>
+          </div>}
         </section>
         <section className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2"><span className="flex-1 text-xs font-semibold">Deform</span>

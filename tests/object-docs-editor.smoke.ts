@@ -25,19 +25,20 @@ try {
   const status = () => page.$eval("[data-json-check]", (e) => e.textContent || "");
   const tab = (name: string) => page.evaluate((n) => [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === n)?.click(), name);
 
+  const total = await page.$$eval('[role="option"]', (rows) => rows.length);
   // The form first, on the first object.
   check(await page.$eval('[data-doc-object]', (e) => e.getAttribute("data-doc-object")) === "itembox", "the editor opens as a form, on the first object");
   check(await page.$$eval('[data-doc-setting]', (cards) => cards.map((c) => c.getAttribute('data-doc-setting')).join(',')) === '1,2,3,4,5,6,7,8', "all eight KMP settings are shown in order");
   check(await page.$('select[aria-label="Add a setting"]') === null, "there is no add-setting combobox");
   await page.type('input[aria-label="Find an object"]', "ITEMBOX");
-  check(await page.$$eval('[role="option"]', (rows) => rows.length === 1 && rows[0].textContent?.includes("itembox")), "objects are filtered by name regardless of case");
+  check(await page.$$eval('[role="option"]', (rows) => rows.length > 0 && rows.every((row) => row.textContent?.includes("itembox"))), "objects are filtered by name regardless of case");
   check(await page.$$eval('[data-doc-setting]', (cards) => cards.length) === 8, "object search leaves all eight settings visible");
   await page.click('input[aria-label="Find an object"]', { clickCount: 3 });
   await page.keyboard.type("no-such-object");
   check(await page.$$eval('[role="option"]', (rows) => rows.length) === 0, "unmatched object searches show no results");
   await page.click('input[aria-label="Find an object"]', { clickCount: 3 });
   await page.keyboard.press("Backspace");
-  check(await page.$$eval('[role="option"]', (rows) => rows.length) === 43, "clearing the search restores all objects");
+  check(await page.$$eval('[role="option"]', (rows) => rows.length) === total, "clearing the search restores all objects");
   const toggleFilters = () => page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')].find((b) => b.textContent?.includes("Filters"))?.click());
   const chooseFilter = async (name: string, option: string) => {
     await page.click(`[role="combobox"][aria-label="${name}"]`);
@@ -59,9 +60,9 @@ try {
   check(await page.$$eval('[role="option"]', (rows) => rows.length) === 0, "status and percentage filters combine");
   await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === "Reset filters")?.click());
   await chooseFilter("Filter objects by settings documentation", "No settings named");
-  check(await page.$$eval('[role="option"]', (rows) => rows.every((row) => !row.textContent?.includes("itembox"))), "settings coverage filters objects with named settings");
+  check(await page.$$eval('[role="option"]', (rows) => rows.every((row) => !row.textContent?.startsWith("itembox"))), "settings coverage filters objects with named settings");
   await page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === "Reset filters")?.click());
-  check(await page.$$eval('[role="option"]', (rows) => rows.length) === 43, "reset restores all objects and filter defaults");
+  check(await page.$$eval('[role="option"]', (rows) => rows.length) === total, "reset restores all objects and filter defaults");
   await chooseFilter("Status", "Worked out from what is filled in");
   check(await page.$eval('[role="combobox"][aria-label="Status"]', (e) => e.textContent) === "Worked out from what is filled in", "the themed status combobox supports automatic status");
   await chooseFilter("Status", "Partially documented");

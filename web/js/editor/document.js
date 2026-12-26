@@ -215,7 +215,7 @@ export class TrackDocument extends EventTarget {
     };
   }
 
-  restore(s) {
+  restore(s, dirty = true) {
     this.kmp = structuredClone(s.kmp);
     const kclChanged = s.kcl?.verts !== this.kcl?.verts || s.kcl?.flags?.length !== this.kcl?.flags?.length;
     const modelNode = this.szs && findFile(this.szs, 'course_model.brres');
@@ -237,7 +237,7 @@ export class TrackDocument extends EventTarget {
     this.kclGeometryChanged = !!s.kclGeometryChanged;
     this.kclFlagsChanged = !!s.kclFlagsChanged;
     this.invalidate();
-    this.dirty = true;
+    this.dirty = dirty;
     this.emit('kcl');
     if (modelChanged || archiveChanged) this.emit('model');
     this.emit('change', { structural: true });
@@ -245,15 +245,21 @@ export class TrackDocument extends EventTarget {
   }
 
   // Runs a modification and records it in the history. `archivePaths`: archive files the
-  // modification writes too (undo restores them).
-  change(label, fn, { structural = true, kclFlags = false, archivePaths = [] } = {}) {
+  // modification writes too (undo restores them). `onlyKmp`: it touches nothing but the KMP, so when
+  // that comes out the same there is no step to undo.
+  change(label, fn, { structural = true, kclFlags = false, archivePaths = [], onlyKmp = false } = {}) {
     const before = this.snapshot(archivePaths);
     const result = fn();
-    this.pushHistory(label, before);
     this.invalidate();
+    // Elements that are gone cannot stay selected.
+    const gone = [...this.selection].filter((key) => !this.resolve(key));
+    gone.forEach((key) => this.selection.delete(key));
+    if (onlyKmp && JSON.stringify(before.kmp) === JSON.stringify(this.kmp)) return result;
+    this.pushHistory(label, before);
     if (kclFlags) { this.kclFlagsChanged = true; this.emit('kcl'); }
     if (archivePaths.length) this.emit('model');
     this.emit('change', { structural });
+    if (gone.length) this.emit('selection');
     return result;
   }
 
@@ -274,14 +280,24 @@ export class TrackDocument extends EventTarget {
   live() { this.emit('live'); }
   endEdit(label) {
     if (!this.pending) return;
-    this.pushHistory(label, this.pending);
+    // A click that moved nothing is no edit: no step to undo, nothing to save.
+    if (!this.sameAs(this.pending)) this.pushHistory(label, this.pending);
     this.pending = null;
     this.invalidate();
     this.emit('change', { structural: false });
   }
+  // Whether the track is still as in this snapshot.
+  sameAs(s) {
+    const kcl = this.kcl;
+    if (!s.kcl !== !kcl || s.kcl?.verts !== kcl?.verts) return false;
+    if (kcl && (kcl.flags.length !== s.kcl.flags.length || kcl.flags.some((flag, i) => flag !== s.kcl.flags[i]))) return false;
+    if (this.szs && (findFile(this.szs, 'course_model.brres')?.data ?? null) !== (s.modelBytes ?? null)) return false;
+    return JSON.stringify(s.kmp) === JSON.stringify(this.kmp);
+  }
+
   cancelEdit() {
     if (!this.pending) return;
-    this.restore(this.pending);
+    this.restore(this.pending, this.dirty);
     this.pending = null;
   }
 
@@ -293,6 +309,7 @@ export class TrackDocument extends EventTarget {
   }
 
   undo() {
+    this.endEdit('Edit'); // one still going on (a number being changed) counts as done
     const step = this.undoStack.pop();
     if (!step) return null;
     this.redoStack.push({ label: step.label, state: this.snapshot(step.state.archiveFiles?.map((f) => f.path)) });
@@ -301,6 +318,7 @@ export class TrackDocument extends EventTarget {
   }
 
   redo() {
+    this.endEdit('Edit');
     const step = this.redoStack.pop();
     if (!step) return null;
     this.undoStack.push({ label: step.label, state: this.snapshot(step.state.archiveFiles?.map((f) => f.path)) });

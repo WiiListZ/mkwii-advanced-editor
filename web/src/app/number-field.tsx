@@ -69,20 +69,22 @@ export function NumberField({ value, min, max, step = 1, integer = false, onValu
     const v = parse(current.current);
     if (committing && Number.isFinite(v) && v !== now) pass(v);
   };
+  // Kept when the box is drawn again (every step does that): the last step must still be passed on.
+  const idle = React.useRef<number | undefined>(undefined);
+  React.useEffect(() => () => window.clearTimeout(idle.current), []);
   // The wheel steps the value of the box that has the focus (not of a box the page scrolls past).
   React.useEffect(() => {
     const el = input.current;
     if (!el) return;
-    let idle: number | undefined;
     const wheel = (e: WheelEvent) => {
       if (document.activeElement !== el || !e.deltaY || el.disabled || el.readOnly) return;
       e.preventDefault();
       stepBy(e.deltaY < 0 ? 1 : -1, e.shiftKey);
-      window.clearTimeout(idle);
-      idle = window.setTimeout(settle, 350);
+      window.clearTimeout(idle.current);
+      idle.current = window.setTimeout(settle, 350);
     };
     el.addEventListener("wheel", wheel, { passive: false });
-    return () => { el.removeEventListener("wheel", wheel); window.clearTimeout(idle); };
+    return () => { el.removeEventListener("wheel", wheel); };
   });
   const shown = parse(text), at = Number.isFinite(shown) ? shown : value;
   const { outer, inner } = splitLayoutClasses(className);

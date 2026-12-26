@@ -59,6 +59,13 @@ export class EffectPreview {
     this.group.clear();
   }
 
+  // Frees the textures of files no longer in use (another track, or one edited since).
+  forgetTextures(folders) {
+    const used = new Set();
+    for (const folder of folders) for (const [name, entry] of folder.textures) used.add(`${dataId(entry.data)}:${name}`);
+    for (const [key, texture] of this.textures) if (!used.has(key)) { texture?.dispose(); this.textures.delete(key); }
+  }
+
   // objects: [{ uid, objectId, position, rotation, scale }]; names(objectId) gives its resource names.
   sync(tree, objects, names) {
     const effects = tree ? this.effectFolders(tree) : new Map();
@@ -71,6 +78,7 @@ export class EffectPreview {
     if (signature === this.signature) return;
     this.signature = signature;
     this.clear();
+    this.forgetTextures(effects.values());
     for (const { o, folder } of placed) {
       if (this.systems.length >= MAX_SYSTEMS) break;
       const holder = new THREE.Group();
@@ -91,6 +99,7 @@ export class EffectPreview {
     if (key === this.signature) return;
     this.signature = key;
     this.clear();
+    this.forgetTextures([{ textures }]);
     const holder = new THREE.Group();
     this.group.add(holder);
     for (const emitter of emitters.slice(0, MAX_SYSTEMS)) this.systems.push(this.system(holder, emitter, { textures }));

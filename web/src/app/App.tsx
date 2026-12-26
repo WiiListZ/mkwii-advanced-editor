@@ -51,12 +51,24 @@ function AppContent() {
     // No browser page zoom: Ctrl+wheel and Ctrl +/-/0 belong to the editor.
     const noZoomWheel = (e: WheelEvent) => { if (e.ctrlKey) e.preventDefault(); };
     const noZoomKeys = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && ["+", "-", "=", "0", "_"].includes(e.key)) e.preventDefault(); };
+    // Ctrl+S while a box is being typed in: its value first, then the track, never the browser's own
+    // "save page". Windows that save something else handle the key themselves.
+    const saveKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== "s") return;
+      e.preventDefault();
+      const box = e.target as HTMLElement;
+      if (!["INPUT", "TEXTAREA"].includes(box.tagName) || document.querySelector("[role=dialog]") || editor.homeVisible || editor.ghostView || editor.tourActive) return;
+      box.blur();
+      void editor.cmd(e.shiftKey ? "saveAs" : "save");
+    };
     window.addEventListener("wheel", noZoomWheel, { passive: false });
     window.addEventListener("keydown", noZoomKeys, true);
+    window.addEventListener("keydown", saveKey, true);
     return () => {
       window.removeEventListener("keydown", onKey); document.removeEventListener("contextmenu", onContextMenu, true);
       window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("wheel", noZoomWheel); window.removeEventListener("keydown", noZoomKeys, true);
+      window.removeEventListener("keydown", saveKey, true);
     };
   }, []);
   // Home remains available while a track stays loaded in the mounted 3D editor.

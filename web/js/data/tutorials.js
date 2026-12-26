@@ -132,7 +132,7 @@ export const TUTORIALS = [
       'Backspace removes the last point, Esc cancels.',
       'When it is done the new triangles are selected: move, rotate or scale them with the gizmo (W / E / R), or change their surface type.',
     ],
-    tips: ['Floors and walls face the camera, boxes, cylinders and spheres face outwards. Flip normal reverses selected triangles.'],
+    tips: ['A wall stops karts only from the side it faces: the other side is hatched. Flat shapes are drawn solid from both sides, unless you turn it off in the Drawing card. Solid on this side and Solid on both sides change selected walls.'],
   },
   {
     id: 'model',

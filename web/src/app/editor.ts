@@ -22,7 +22,8 @@ import { isU8, parseU8, buildU8, findFile, setFile, setFilePath, deleteFilePath,
 import { parseKMP, buildKMP, make } from "../../js/formats/kmp.js";
 import { introChain, introIndex, introPose, introTimeline, selectionIndex, setCameraHeader, setIntroChain, simulateCamera } from "../../js/editor/cameras.js";
 import { appendShot, fixIntroShots, introKeyframes, introShotIssues, moveKey, removeKey, setKeyPose, shotSpeedLimits, splitShot } from "../../js/editor/intro-keys.js";
-import { COLLISION_SHAPES, KCL_MAX_TRIANGLES, appendCollisionTriangles, buildCollisionShape, collisionBoxFromTriangles, collisionCoverage, collisionOfModel, deleteCollisionTriangles, duplicateCollisionTriangles, flipCollisionTriangles, isFloorTriangle, modelCollisionTriangles, pieceTriangles, simplifyCollisionTriangles, transformCollisionTriangles } from "../../js/editor/collision.js";
+import { COLLISION_SHAPES, KCL_MAX_TRIANGLES, appendCollisionTriangles, buildCollisionShape, collisionBoxFromTriangles, collisionCoverage, collisionOfModel, deleteCollisionTriangles, duplicateCollisionTriangles, flipCollisionTriangles, isFloorTriangle, modelCollisionTriangles, pieceTriangles, reversedTwins, simplifyCollisionTriangles, transformCollisionTriangles, withOtherSides } from "../../js/editor/collision.js";
+import { flatWalls, KCL_SOLID_TYPES, solidBothSides, solidTowards, wallsFacingAway } from "../../js/editor/collision-sides.js";
 import { snapshotCollision, appendCopiedCollision } from "../../js/editor/copy-collision.js";
 import { buildRKG, COUNTDOWN_FRAMES, COURSE_NAMES, parseRKG } from "../../js/formats/rkg.js";
 import { attachRecordedPath, buildGhostDrive, ghostCamera, ghostPoseAt, ghostTrackCheck, previewGhost } from "../../js/editor/ghost-drive.js";
@@ -40,7 +41,7 @@ import { upgradeBRRES } from "../../js/formats/brres-version.js";
 import { parsePostEffect } from "../../js/formats/posteffect.js";
 import { objectTextureAnimationPlayback } from "../../js/data/object-texture-animations.js";
 import { IMPORT_STORE_PATH, addImport, importOfPart, importPartIndices, readImportStore, writeImportStore } from "../../js/editor/import-store.js";
-import { PRIMITIVE_STORE_PATH, STREET_FIXED_OBJECTS, applyMatrix, buildStreet, composeMove, editTriangles, entryCollision, isStreet, moveMatrix, streetMatrix, turnedYaw, matchTrianglePairs, matchTriangles, moveTriangles, nextPrimitiveId, partsBox, placedTriangles, placementMatrix, primitiveName, primitiveOfPart, readPrimitiveStore, standPoint, writePrimitiveStore } from "../../js/editor/primitive-store.js";
+import { PRIMITIVE_REVISION, PRIMITIVE_STORE_PATH, STREET_FIXED_OBJECTS, applyMatrix, buildStreet, composeMove, editTriangles, entryCollision, isStreet, moveMatrix, streetMatrix, turnedYaw, matchTrianglePairs, matchTriangles, moveTriangles, nextPrimitiveId, partsBox, placedTriangles, placementMatrix, primitiveName, primitiveOfPart, readPrimitiveStore, standPoint, writePrimitiveStore } from "../../js/editor/primitive-store.js";
 import { parseKCL, buildKCL, patchKCLFlags } from "../../js/formats/kcl.js";
 import { followModelChange, modelMovement, modelTriangles } from "../../js/editor/collision-follow.js";
 import { moveModelParts, partsBounds, wholeParts } from "../../js/editor/model-move.js";
@@ -62,8 +63,8 @@ import { isItemSlot, isStatsFile } from "../../js/formats/params.js";
 
 export const PATH_KINDS = ["ENPT", "ITPT", "CKPT", "POTI"];
 export const LAYER_LABEL: Record<string, string> = { VISUAL: "Track model", SKY: "Sky", KCL: "Collision", MODEL: "Reference model", GRID: "Grid", ...SECTION_LABEL };
-const PERSISTED = ["workspace", "riivolutionXml", "cameraPreview", "hideGrid", "confirmModelDrop", "askModelScale", "partsFolder", "favoriteObjects", "favoriteModelSources", "favoriteModelParts", "iconSize", "checkpointWidth", "autoCheckpointWidth", "pathWidth", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showBloom", "showDescriptions", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "textureBrushSize", "uiFont", "offerCopyUpdates", "keepBackups", "keepVersions", "versionsKept", "map2DAddSeveral", "map2DAlign", "introFollow", "introTimelineHeight", "dragToMove", "hideMoveArrows", "trackVideoPreviews", "discordActivity", "collisionCopyChoices", "saveCheckWarnings"] as const;
-const VIEW_SETTINGS = new Set<keyof Settings>(["hideGrid", "iconSize", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showBloom", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "dragToMove", "hideMoveArrows"]);
+const PERSISTED = ["workspace", "riivolutionXml", "cameraPreview", "hideGrid", "confirmModelDrop", "askModelScale", "partsFolder", "favoriteObjects", "favoriteModelSources", "favoriteModelParts", "iconSize", "checkpointWidth", "autoCheckpointWidth", "pathWidth", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showBloom", "showDescriptions", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "textureBrushSize", "uiFont", "offerCopyUpdates", "keepBackups", "keepVersions", "versionsKept", "map2DAddSeveral", "map2DAlign", "introFollow", "introTimelineHeight", "dragToMove", "hideMoveArrows", "trackVideoPreviews", "discordActivity", "collisionCopyChoices", "saveCheckWarnings", "solidSides"] as const;
+const VIEW_SETTINGS = new Set<keyof Settings>(["hideGrid", "iconSize", "modelMode", "displayMode", "modelEditing", "smartAlignment", "animations", "showLabels", "selectionBox", "showAreaVolumes", "areaOutlinesThroughWalls", "showEffects", "showBloom", "quality", "flySpeed", "lookSensitivity", "hideCursorWhileLooking", "dragToMove", "hideMoveArrows", "solidSides"]);
 const textEncoder = new TextEncoder();
 const sameBytes = (a: Uint8Array, b: Uint8Array) => {
   if (a.length !== b.length) return false;
@@ -81,6 +82,7 @@ export interface Settings {
   flySpeed: number; lookSensitivity: number; hideCursorWhileLooking: boolean; textureBrushSize: number;
   dragToMove: boolean; hideMoveArrows: boolean;
   trackVideoPreviews: boolean; discordActivity: boolean;
+  solidSides: boolean; // The collision's open side, which karts go through, is hatched in the 3D view
   saveCheckWarnings: boolean; // Saving also stops for track check warnings, not only for errors
   collisionCopyChoices: Record<string, boolean>;
   dolphinPath: string; dolphinGame: string; workspace: string; riivolutionXml: string; partsFolder: string; favoriteObjects: number[]; favoriteModelSources: string[]; favoriteModelParts: string[];
@@ -94,13 +96,14 @@ export interface Settings {
 // Preferences that "Reset to defaults" restores. Recent files, favourites and folders are kept.
 export const DEFAULT_SETTINGS = {
   collisionCopyChoices: {},
-  iconSize: 150, checkpointWidth: 3000, autoCheckpointWidth: true, pathWidth: 20, trackVideoPreviews: true, discordActivity: true, saveCheckWarnings: true,
+  iconSize: 150, checkpointWidth: 3000, autoCheckpointWidth: true, pathWidth: 20, trackVideoPreviews: true, discordActivity: true, saveCheckWarnings: true, solidSides: true,
   modelMode: "real", displayMode: "visual", modelEditing: true, smartAlignment: false, animations: true, showLabels: true, selectionBox: false, showAreaVolumes: true, areaOutlinesThroughWalls: false, showEffects: true, showBloom: true, showDescriptions: true, quality: "high",
   flySpeed: 1, lookSensitivity: 1, hideCursorWhileLooking: true, dragToMove: false, hideMoveArrows: false, textureBrushSize: 8, confirmModelDrop: true, askModelScale: true, hideGrid: true, cameraPreview: true, uiFont: "default", offerCopyUpdates: true, keepBackups: true, keepVersions: true, versionsKept: 20, map2DAddSeveral: false, map2DAlign: false, introFollow: true, introTimelineHeight: 118,
 } satisfies Partial<Settings>;
 
 export type CollisionShapeKind = keyof typeof COLLISION_SHAPES;
-export interface CollisionShapeState { kind: CollisionShapeKind; height: number; segments: number }
+// bothSides: walls drawn as a flat shape stop karts from either side, not only from the one drawn from.
+export interface CollisionShapeState { kind: CollisionShapeKind; height: number; segments: number; bothSides: boolean }
 
 // gate: Sound and Effect Triggers (GATE_TYPES) go in as a new upright gate across the road where it is
 // clicked, instead of painting the road's own triangles (see trigger-gate.js). gateBack: with it, a
@@ -216,6 +219,7 @@ export class Editor {
   homeVisible = true;
   tracksMovedNoticeSeen: boolean | null = null; // Hidden until its saved dismissal has been read.
   map2D = false;
+  map2DDrag: (() => void) | null = null; // calls off the drag going on in the 2D map
   busy: string | null = null;
   hint = "";
   hover: any = null;
@@ -228,7 +232,7 @@ export class Editor {
   // A paint stroke that places a trigger gate (once, where it starts) instead of painting.
   private gateStroke: { placed: boolean } | null = null;
   collisionDraft: number[][] = [];
-  collisionShape: CollisionShapeState = { kind: "triangle", height: 1000, segments: 16 };
+  collisionShape: CollisionShapeState = { kind: "triangle", height: 1000, segments: 16, bothSides: true };
   geometrySelection: any = null;
   modelClipboard: ModelCopySource | null = null;
   private collisionChoiceTrack: string | null = null;
@@ -578,6 +582,7 @@ export class Editor {
     vp.iconSize = s.iconSize;
     vp.modelMode = s.modelMode;
     vp.displayMode = s.displayMode;
+    vp.setSolidSides(s.solidSides);
     vp.modelEditingEnabled = s.modelEditing;
     vp.smartAlignment = s.smartAlignment;
     vp.dragToMove = s.dragToMove;
@@ -1003,6 +1008,7 @@ export class Editor {
     const d = this.doc;
     // An archive without a track (menus, characters, effects…) opens in the archive window instead.
     let archive: { path: string | null; name: string; tree: any; compressed: boolean } | null = null;
+    let replaced = false;
     await this.withBusy(`Opening ${name}…`, async () => {
       try {
         let bytes = data;
@@ -1012,22 +1018,26 @@ export class Editor {
           archive = { path, name, tree, compressed: !isU8(data) };
           return;
         }
-        d.reset();
+        // Read whole before the open track is let go: a file that cannot be read leaves it as it is.
+        const read: any = {};
         if (tree) {
-          d.szs = tree;
-          d.fileKind = "szs";
-          const kmp = findFile(d.szs, "course.kmp");
-          const kcl = findFile(d.szs, "course.kcl");
-          if (kmp) d.kmp = parseKMP(kmp.data);
+          read.szs = tree;
+          read.fileKind = "szs";
+          const kmp = findFile(tree, "course.kmp");
+          const kcl = findFile(tree, "course.kcl");
+          if (kmp) read.kmp = parseKMP(kmp.data);
           else toast.warning("This SZS has no course.kmp: an empty one will be created.");
-          if (kcl) d.kcl = parseKCL(kcl.data);
+          if (kcl) read.kcl = parseKCL(kcl.data);
         } else if (String.fromCharCode(...bytes.slice(0, 4)) === "RKMD") {
-          d.kmp = parseKMP(bytes);
-          d.fileKind = "kmp";
+          read.kmp = parseKMP(bytes);
+          read.fileKind = "kmp";
         } else if (/\.kcl$/i.test(name) || bytes.length > 0x3c) {
-          d.kcl = parseKCL(bytes);
-          d.fileKind = "kcl";
+          read.kcl = parseKCL(bytes);
+          read.fileKind = "kcl";
         } else throw new Error("Unknown file format");
+        d.reset();
+        replaced = true;
+        Object.assign(d, read);
         d.filePath = path;
         d.fileName = name;
         this.clearCupTrackLink();
@@ -1040,9 +1050,11 @@ export class Editor {
         if (!startupGhost) toast.success(`Opened ${name}`, { description: `${k.GOBJ.length} objects · ${k.CKPT.reduce((s: number, g: any) => s + g.points.length, 0)} checkpoints${d.kcl ? ` · ${d.kcl.count.toLocaleString()} collision triangles` : ""}` });
       } catch (e: any) {
         console.error(e);
-        d.reset();
-        d.loaded();
-        this.showHome();
+        if (replaced) {
+          d.reset();
+          d.loaded();
+          this.showHome();
+        }
         dialogs.alert({ title: "Could not open the file", description: `${name}: ${e.message}` });
       }
     });
@@ -1052,7 +1064,7 @@ export class Editor {
     }
   }
 
-  async loadTrackAssets() {
+  async loadTrackAssets(frame = true) {
     const d = this.doc;
     if (!this.assets) return;
     if (!d.szs) { this.assets.setTrack(null); return; }
@@ -1060,7 +1072,7 @@ export class Editor {
     try {
       const res = await this.assets.setTrack(d.szs);
       this.setHint(res.course ? "" : "This archive has no course_model.brres: showing the collision.");
-      if (res.course) this.viewport.frameAll(true);
+      if (res.course && frame) this.viewport.frameAll(true);
     } catch (e) {
       console.error(e);
       this.setHint("Could not load the 3D models of this track.");
@@ -1237,7 +1249,7 @@ export class Editor {
     const model = brres && mainModel(brres, "course");
     const draw = model?.draws.find((d: any) => d.object === s.partIndex);
     const mat = draw && model.materials[draw.material];
-    return (mat?.layers || []).map((l: any) => brres.textures.get(l.texture)).filter(Boolean);
+    return [...new Set<string>((mat?.layers || []).map((l: any) => l.texture))].map((name) => brres.textures.get(name)).filter(Boolean) as any[];
   }
 
   previewSelectedTexture(textureName: string, rgba: Uint8Array | Uint8ClampedArray) {
@@ -2017,7 +2029,7 @@ export class Editor {
           : editTriangles(this.doc.kcl, [], placedTriangles(tris, made.matrix), makeFlag(collisionType, 0, 0));
         if (collision && collision.flags.length > KCL_MAX_TRIANGLES) throw new Error(`The collision would have more than ${KCL_MAX_TRIANGLES} triangles`);
         const store = this.primitiveStore();
-        if (options.editable) store.primitives.push({ id: nextPrimitiveId(store), model: made.model, parts: made.parts, spec: primitiveSpec(options.spec), color, collision: collisionType, matrix: made.matrix });
+        if (options.editable) store.primitives.push({ id: nextPrimitiveId(store), rev: PRIMITIVE_REVISION, model: made.model, parts: made.parts, spec: primitiveSpec(options.spec), color, collision: collisionType, matrix: made.matrix });
         const nextKCL = collision && parseKCL(buildKCL(collision.verts, collision.flags));
         this.viewport?.selectGeometry(null);
         this.doc.change(options.editable ? "Add editable primitive model" : "Add primitive model", () => {
@@ -2187,7 +2199,7 @@ export class Editor {
         const add = collisionType === null ? [] : placedTriangles(tris, made.matrix);
         const collision = old.length || add.length ? editTriangles(this.doc.kcl, old, add, makeFlag(collisionType ?? 0, 0, 0)) : null;
         if (collision && collision.flags.length > KCL_MAX_TRIANGLES) throw new Error(`The collision would have more than ${KCL_MAX_TRIANGLES} triangles`);
-        Object.assign(entry, { model: made.model, parts: made.parts, spec: primitiveSpec(spec), color, collision: collisionType, matrix: made.matrix });
+        Object.assign(entry, { rev: PRIMITIVE_REVISION, model: made.model, parts: made.parts, spec: primitiveSpec(spec), color, collision: collisionType, matrix: made.matrix });
         const nextKCL = collision && parseKCL(buildKCL(collision.verts, collision.flags));
         this.viewport?.selectGeometry(null);
         this.doc.change(`Edit ${primitiveName(entry)}`, () => {
@@ -3102,14 +3114,23 @@ export class Editor {
 
   editCollisionVertex(vertex: number, axis: number, value: number) {
     const selected = this.selectedCollisionTriangles();
-    const tri = selected.length === 1 ? selected[0] : -1;
     const kcl = this.doc.kcl;
-    if (!kcl || tri < 0 || tri >= kcl.count || !Number.isFinite(value) || vertex < 0 || vertex > 2 || axis < 0 || axis > 2) return;
+    if (!kcl) return;
+    // The two triangles of a wall solid from both sides are edited as one.
+    const twin = selected.length === 2 && reversedTwins(kcl)[selected[0]] === selected[1];
+    const tri = selected.length === 1 ? selected[0] : twin ? this.geometrySelection.tri : -1;
+    if (tri < 0 || tri >= kcl.count || !Number.isFinite(value) || vertex < 0 || vertex > 2 || axis < 0 || axis > 2) return;
     const index = tri * 9 + vertex * 3 + axis;
     if (kcl.verts[index] === value) return;
     this.doc.change("Edit collision vertex", () => {
+      const at = tri * 9 + vertex * 3, from = Array.from(kcl.verts.subarray(at, at + 3) as Float32Array);
       kcl.verts = kcl.verts.slice();
       kcl.verts[index] = value;
+      if (twin) {
+        const other = (selected[0] === tri ? selected[1] : selected[0]) * 9, far = (k: number) => Math.hypot(...from.map((v, a) => v - kcl.verts[other + k * 3 + a]));
+        const corner = [0, 1, 2].reduce((best, k) => far(k) < far(best) ? k : best, 0);
+        for (let a = 0; a < 3; a++) kcl.verts[other + corner * 3 + a] = kcl.verts[at + a];
+      }
       this.doc.setKCL(kcl, true);
     }, { structural: false });
     this.viewport?.showGeometrySelection();
@@ -3251,24 +3272,26 @@ export class Editor {
     if (!this.doc.szs) return toast.error("Open a track SZS to add collision");
     const part = this.geometrySelection?.type === "model" ? this.geometrySelection : null;
     // Each source: its triangles in model space and where they are placed in the course.
-    const sources: { tris: number[][][]; transform: THREE.Matrix4 | null }[] = [];
+    // doubled: whether each one's material shows both sides, so that nothing tells which one is solid.
+    const sources: { tris: number[][][]; doubled: boolean[]; transform: THREE.Matrix4 | null }[] = [];
     let label = "", skipped = 0, objects = 0;
     if (part?.mesh?.parent) {
       for (const piece of part.pieces || [part]) {
-        if (piece.mesh?.parent) sources.push({ tris: pieceTriangles(piece), transform: null });
+        const doubled: boolean[] = [];
+        if (piece.mesh?.parent) sources.push({ tris: pieceTriangles(piece, doubled), doubled, transform: null });
       }
       label = sources.length === 1 ? part.name : `${sources.length} track model parts`;
     } else {
       const selected = this.doc.selectedInfos().filter((info: any) => info.kind === "GOBJ").map((info: any) => info.item);
-      const local = new Map<number, number[][][]>();
+      const local = new Map<number, { tris: number[][][]; doubled: boolean[] }>();
       for (const object of selected) {
         if (!local.has(object.objectId)) {
-          const template = this.assets?.objectModel(object.objectId)?.template;
-          local.set(object.objectId, template ? modelCollisionTriangles(template) : []);
+          const template = this.assets?.objectModel(object.objectId)?.template, doubled: boolean[] = [];
+          local.set(object.objectId, { tris: template ? modelCollisionTriangles(template, { doubled }) : [], doubled });
         }
-        const tris = local.get(object.objectId)!;
+        const { tris, doubled } = local.get(object.objectId)!;
         if (!tris.length) { skipped++; continue; }
-        sources.push({ tris, transform: this.objectModelTransform(object) });
+        sources.push({ tris, doubled, transform: this.objectModelTransform(object) });
       }
       objects = sources.length;
       if (!selected.length) return toast.error("Select a track model part or an object first");
@@ -3288,8 +3311,11 @@ export class Editor {
     // The only hard limit is the KCL format's: 65,534 triangles for the whole course.
     const room = KCL_MAX_TRIANGLES - (this.doc.kcl?.count ?? 0);
     if (room < 12) return toast.error("course.kcl is full", { description: `The KCL format holds ${n(KCL_MAX_TRIANGLES)} triangles. Delete or simplify some collision first.` });
-    const tooBig = all.length > room;
-    const detail = tooBig ? room : Math.min(1500, all.length);
+    // Faces that need their other side too: all but the floors, where the model shows both, or everywhere.
+    const steep = all.map((tri) => !isFloorTriangle(tri)), doubled = sources.flatMap((source) => source.doubled);
+    const shown = steep.filter((is, i) => is && doubled[i]).length, any = steep.filter(Boolean).length;
+    const tooBig = all.length + shown > room;
+    const detail = tooBig ? room : Math.min(1500, all.length + shown);
     const values = await dialogs.form({
       title: `Generate collision · ${label}`,
       description: [
@@ -3305,6 +3331,16 @@ export class Editor {
         },
         { key: "detail", label: "Simplified triangles", type: "number", value: detail, min: 12, max: room, step: 1, hint: "Fewer triangles keep the KCL light; more follow the model closer.", visible: (v) => v.shape === "simple" },
         { key: "surface", label: "Surface", type: "select", value: "auto", options: [["auto", "Auto: road on top, wall on the sides"], ...KCL_TYPES.map((type: any) => [String(type.id), type.name] as [string, string])] },
+        ...(any ? [{
+          key: "sides", label: "Walls solid from", type: "select" as const, value: shown ? "shown" : "model",
+          options: [
+            ...(shown ? [["shown", `Both sides, as the model shows (+${n(shown)})`]] : []),
+            ["model", shown ? "Only the side each face has" : "The side the model shows"],
+            ...(any > shown ? [["both", `Both sides everywhere (+${n(any)})`]] : []),
+          ] as [string, string][],
+          hint: shown ? "This model shows its faces from both sides, but a wall of the collision is solid only from the side it faces: karts would go through the ones turned the other way." : "A wall of the collision is solid only from the side it faces: from the other one karts go through it.",
+          visible: (v: any) => v.shape !== "box" && (v.surface === "auto" || KCL_SOLID_TYPES.has(Number(v.surface))),
+        }] : []),
         { key: "uncovered", label: "Only where there is no collision", type: "switch", value: covered > 0, hint: covered ? `Skips the ${n(covered)} triangles that already have collision, so nothing is doubled.` : "Nothing to skip: none of the model has collision yet." },
       ],
       confirmLabel: "Generate",
@@ -3313,8 +3349,11 @@ export class Editor {
 
     let index = 0;
     const keep = placed.map((tris) => tris.filter(() => !(values.uncovered && coverage[index++])));
-    const remaining = keep.flat();
+    let remaining = keep.flat();
     if (!remaining.length) return toast.info("This model already has collision everywhere", { description: "Turn off \"Only where there is no collision\" to add it again." });
+    if (values.shape !== "box" && values.sides && values.sides !== "model" && (values.surface === "auto" || KCL_SOLID_TYPES.has(Number(values.surface)))) {
+      remaining = withOtherSides(remaining, values.sides === "both" ? null : doubled.filter((_, i) => !(values.uncovered && coverage[i])));
+    }
     let chosen: number[][][];
     if (values.shape === "box") {
       // One box per source, measured in the model's own space so rotated objects get a turned box.
@@ -3341,7 +3380,7 @@ export class Editor {
         const added = Array.from({ length: chosen.length }, (_, i) => first + i);
         this.viewport?.selectGeometry({ type: "collision", tris: added, tri: first });
       });
-      toast.success(`${n(chosen.length)} collision triangles added`, { description: "They are selected: change their surface in Collision if needed, then save the SZS." });
+      toast.success(`${n(chosen.length)} collision triangles added`, { description: "They are selected, with arrows on the side they are solid from: change their surface in Collision if needed, then save the SZS." });
     } catch (error: any) { toast.error("Could not generate collision", { description: error.message }); }
   }
 
@@ -3374,8 +3413,9 @@ export class Editor {
   }
 
   private shapeTriangles(points: number[][]) {
-    const { kind, height, segments } = this.collisionShape;
-    return buildCollisionShape(kind, points, { height, segments, eye: this.viewport?.camera.position.toArray() });
+    const { kind, height, segments, bothSides } = this.collisionShape;
+    const tris = buildCollisionShape(kind, points, { height, segments, eye: this.viewport?.camera.position.toArray() });
+    return bothSides && COLLISION_SHAPES[kind].flat && KCL_SOLID_TYPES.has(this.paint.type) ? withOtherSides(tris) : tris;
   }
 
   // Draft points plus the shape it would make with the point under the cursor.
@@ -3439,8 +3479,41 @@ export class Editor {
     const selected = this.selectedCollisionTriangles();
     const kcl = this.doc.kcl;
     if (!kcl || !selected.length) return;
+    const twins = reversedTwins(kcl), chosen = new Set(selected);
+    if (selected.every((tri) => chosen.has(twins[tri]))) return toast.info("Already solid from both sides", { description: "There is no side to swap. Solid on this side leaves only the one you are looking at." });
     this.doc.change("Flip collision normal", () => this.doc.setKCL(flipCollisionTriangles(kcl, selected), true));
     this.viewport?.showGeometrySelection();
+  }
+
+  // Which side of the selected collision stops karts: the one the view is on, or both.
+  setCollisionSolidSide(side: "view" | "both", triangles?: number[]) {
+    const selected = triangles || this.selectedCollisionTriangles(), kcl = this.doc.kcl;
+    if (!kcl || !selected.length || !this.viewport) return;
+    try {
+      const next: any = side === "both" ? solidBothSides(kcl, selected) : solidTowards(kcl, selected, this.viewport.camera.position.toArray());
+      if (next.kcl === kcl) return toast.info(side === "both" ? "Already solid from both sides" : "Already solid on this side only");
+      this.doc.change(side === "both" ? "Collision solid from both sides" : "Collision solid on this side", () => this.doc.setKCL(next.kcl, true));
+      const tri = this.geometrySelection?.tri;
+      this.viewport.selectGeometry({ type: "collision", tris: next.tris, tri: next.tris.includes(tri) ? tri : next.tris[0] });
+      const count = next.added ?? next.turned + next.removed;
+      toast.success(side === "both" ? `Solid from both sides: ${count.toLocaleString()} triangle${count === 1 ? "" : "s"} added` : `Solid on this side: ${count.toLocaleString()} triangle${count === 1 ? "" : "s"} changed`, { description: "Ctrl+Z undoes it." });
+    } catch (e: any) { toast.warning(e.message); }
+  }
+
+  // Grows the selection to the whole flat wall it is part of.
+  selectWholeWall() {
+    const selected = this.selectedCollisionTriangles(), kcl = this.doc.kcl;
+    if (!kcl || !selected.length) return;
+    this.viewport?.selectGeometry({ type: "collision", tris: flatWalls(kcl, selected), tri: this.geometrySelection.tri });
+  }
+
+  // Walls of the collision that karts would go through from the enemy route.
+  wallsFacingAway(): number[] { return this.doc.kcl ? wallsFacingAway(this.doc.kcl, this.doc.kmp.ENPT).away : []; }
+
+  // Shows collision triangles in the Collision tab, selected.
+  showCollisionTriangles(tris: number[]) {
+    this.setTab("collision");
+    this.selectCollisionTriangles(tris.filter((tri) => tri < (this.doc.kcl?.count ?? 0)), { focus: true });
   }
 
   duplicateCollisionTriangle() {
@@ -4040,6 +4113,9 @@ export class Editor {
           if (res.zUp) verts.push(x, z, -y); else verts.push(x, y, z);
         }
         flags.push(flag);
+        // The other side of a wall, for models whose faces are not all turned to the road.
+        const at = verts.length - 9, tri = [0, 3, 6].map((c) => verts.slice(at + c, at + c + 3));
+        if (res.bothSides && KCL_SOLID_TYPES.has(flag & 0x1f) && !isFloorTriangle(tri)) { verts.push(...tri[0], ...tri[2], ...tri[1]); flags.push(flag); }
       }
     }
     await this.withBusy("Building collision…", async () => {
@@ -4117,18 +4193,19 @@ export class Editor {
     const d = this.doc;
     await this.withBusy("Assembling track files…", async () => {
       try {
-        d.reset();
-        d.szs = newSzsTree();
-        this.diskVersion = null;
-        this.clearCupTrackLink();
+        const read: any = { szs: newSzsTree() };
         for (const f of files) {
           let data = f.data;
           if (/\.(kmp|kcl|brres)$/i.test(f.name)) data = await api.decodeArchiveBytes(data, null, this.commonPath || this.partsFolder());
-          setFile(d.szs, f.name, data);
+          setFile(read.szs, f.name, data);
         }
-        const kmp = findFile(d.szs, "course.kmp"), kcl = findFile(d.szs, "course.kcl");
-        if (kmp) d.kmp = parseKMP(kmp.data);
-        if (kcl) d.kcl = parseKCL(kcl.data);
+        const kmp = findFile(read.szs, "course.kmp"), kcl = findFile(read.szs, "course.kcl");
+        if (kmp) read.kmp = parseKMP(kmp.data);
+        if (kcl) read.kcl = parseKCL(kcl.data);
+        d.reset();
+        this.diskVersion = null;
+        this.clearCupTrackLink();
+        Object.assign(d, read);
         d.fileKind = "szs";
         d.fileName = "Custom Track.szs";
         d.loaded();
@@ -4721,6 +4798,12 @@ export class Editor {
     const k = e.key.toLowerCase();
     if (e.target === vp.canvas && !ctrl && !e.altKey && ["w", "a", "s", "d", "q", "e"].includes(k)) return;
     if (vp.rmbDown && !ctrl) return; // flying with WASD
+    // In the middle of a drag or a paint stroke Esc (or undo) calls it off; the other keys wait for its end.
+    if (vp.dragging || this.map2DDrag || this.painted) {
+      if (k === "escape" || (ctrl && k === "z")) { if (!vp.cancelDrag()) this.map2DDrag?.(); }
+      e.preventDefault();
+      return;
+    }
     let handled = true;
     if (ctrl && k === "z" && !e.shiftKey) this.cmd("undo");
     else if (ctrl && (k === "y" || (k === "z" && e.shiftKey))) this.cmd("redo");
@@ -4742,7 +4825,6 @@ export class Editor {
     else if (k === "delete" || k === "backspace") this.cmd("delete");
     else if (k === "escape") {
       if (vp.tool) vp.setTool(null);
-      else if (vp.dragging) this.doc.cancelEdit();
       else if (vp.geometrySelection) vp.selectGeometry(null);
       else this.doc.clearSelection();
     }

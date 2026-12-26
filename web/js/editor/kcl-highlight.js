@@ -16,6 +16,8 @@ export function kclHighlightTest(hl) {
     case 'trickable': return (flag) => (flag & 0x2000) !== 0;
     // A wall lying almost flat: karts driving on it are bounced as by a wall.
     case 'horizontalWalls': return (flag, t, v) => wall(flag) && upness(v, t) > 0.9;
+    // Walls karts would go through from the road; the viewport finds them (wallsFacingAway).
+    case 'facingAway': return (_flag, t) => !!hl.away?.has(t);
     // Walls with the soft-wall bit: bikes do not barrel-roll off them.
     case 'barrelRoll': return (flag) => wall(flag) && (flag & 0x8000) !== 0;
     case 'slopedWalls': return (flag, t, v) => wall(flag) && upness(v, t) > 0;

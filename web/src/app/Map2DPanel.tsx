@@ -397,6 +397,19 @@ export function Map2DPanel() {
     }
     return best;
   };
+  // Ends a move or a turn, kept or put back as it was.
+  const finish = (keep: boolean) => {
+    guides.current = { x: null, z: null };
+    ed.map2DDrag = null;
+    if (drag.current?.type === "move" || drag.current?.type === "rotate") {
+      if (!drag.current.moved) doc.pending = null;
+      else if (keep) doc.endEdit(drag.current.type === "move" ? "Move in 2D" : "Rotate in 2D");
+      else doc.cancelEdit();
+    }
+    drag.current = null;
+  };
+  const callOff = () => finish(false);
+  React.useEffect(() => () => { ed.map2DDrag?.(); }, []);
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     const [sx, sy] = local(e), m = hit(sx, sy);
@@ -426,6 +439,7 @@ export function Map2DPanel() {
         .map((info: any) => ({ info, start: [...info.item.rot] }));
       const from = headingOf(doc.resolve(m.key)?.item.rot);
       doc.beginEdit();
+      ed.map2DDrag = callOff;
       drag.current = { type: "rotate", px: m.rotate.x, py: m.rotate.y, from, angle: from, moved: false, items };
       return;
     }
@@ -446,6 +460,7 @@ export function Map2DPanel() {
       }
       align = { x, z, xs, zs };
     }
+    ed.map2DDrag = callOff;
     drag.current = { type: "move", sx, sy, moved: false, align,
       items: picked.map((info: any) => ({ info, start: structuredClone(info.item) })) };
   };
@@ -486,21 +501,11 @@ export function Map2DPanel() {
     }
   };
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    guides.current = { x: null, z: null };
-    if (drag.current?.type === "move" || drag.current?.type === "rotate") {
-      if (drag.current.moved) doc.endEdit(drag.current.type === "move" ? "Move in 2D" : "Rotate in 2D");
-      else doc.pending = null;
-    }
-    drag.current = null;
+    finish(true);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };
   const onPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    guides.current = { x: null, z: null };
-    if (drag.current?.type === "move" || drag.current?.type === "rotate") {
-      if (drag.current.moved) doc.cancelEdit();
-      else doc.pending = null;
-    }
-    drag.current = null;
+    finish(false);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
   };
   const onWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {

@@ -4,6 +4,7 @@
 // the world, so that the collision can be found again, follow the model when it is moved and be
 // replaced with the shape.
 
+import { collisionNormal, reversedTwins } from './collision.js';
 import { buildPrimitive, PRIMITIVE_SHAPES, primitiveSpec } from './primitives.js';
 import { parseBRRES } from '../formats/brres.js';
 import { generateTrack } from './trackgen.js';
@@ -25,6 +26,9 @@ export function writePrimitiveStore(store) {
   if (!store.primitives.length) return null;
   return new TextEncoder().encode(JSON.stringify({ version: 1, primitives: store.primitives }, null, 1));
 }
+
+// Kept with each entry (`rev`): how its shape is built. Entries without it have strong bends folded.
+export const PRIMITIVE_REVISION = 2;
 
 export const nextPrimitiveId = (store) => store.primitives.reduce((high, p) => Math.max(high, p.id), 0) + 1;
 
@@ -160,25 +164,32 @@ export function placementMatrix(tris, modelBox) {
   return translation(there.map((v, i) => v - own[i]));
 }
 
-export const placedTriangles = (tris, matrix) => tris.map((tri) => [
-  ...applyMatrix(matrix, tri.slice(0, 3)), ...applyMatrix(matrix, tri.slice(3, 6)), ...applyMatrix(matrix, tri.slice(6, 9)),
-]);
+// A matrix that mirrors turns the triangles round: two corners change places to keep their solid side.
+export const placedTriangles = (tris, matrix) => {
+  const [a, b, c, , d, e, f, , g, h, i] = matrix, mirrored = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) < 0;
+  return tris.map((tri) => {
+    const corners = [applyMatrix(matrix, tri.slice(0, 3)), applyMatrix(matrix, tri.slice(3, 6)), applyMatrix(matrix, tri.slice(6, 9))];
+    return mirrored ? [...corners[0], ...corners[2], ...corners[1]] : corners.flat();
+  });
+};
 
 // The collision triangles of an entry, as they should be in the world now.
 export function entryCollision(entry) {
   if (entry.collision === null || entry.collision === undefined || !entry.matrix) return [];
   if (isStreet(entry)) return placedTriangles(streetCollision(entry).tris, entry.matrix);
-  return placedTriangles(buildPrimitive(primitiveSpec(entry.spec)), entry.matrix);
+  return placedTriangles(buildPrimitive(primitiveSpec(entry.spec), { folded: !(entry.rev >= 2) }), entry.matrix);
 }
 
 // ---- Finding collision triangles again ---------------------------------------------------------
 // The game's collision rebuilds a triangle from a vertex, its normal and its edges, so positions read
 // back drift a little from those written: a triangle matches by its corners within `tolerance`.
+// The other side of a wall made solid from both goes with it.
 export function matchTriangles(kcl, tris, options = {}) {
   return matchTrianglePairs(kcl, tris, options).map(([, t]) => t);
 }
 
-// [index in tris, index in the collision] of each triangle found.
+// [index in tris, index in the collision, whether it faces the other way] of each triangle found, and
+// of the other sides of those made solid from both.
 export function matchTrianglePairs(kcl, tris, { tolerance = 4, flagType = null } = {}) {
   if (!kcl?.count || !tris.length) return [];
   const cell = 32, key = (x, y, z) => `${Math.floor(x / cell)},${Math.floor(y / cell)},${Math.floor(z / cell)}`;
@@ -203,20 +214,32 @@ export function matchTrianglePairs(kcl, tris, { tolerance = 4, flagType = null }
   tris.forEach((tri, index) => {
     const cx = (tri[0] + tri[3] + tri[6]) / 3, cy = (tri[1] + tri[4] + tri[7]) / 3, cz = (tri[2] + tri[5] + tri[8]) / 3;
     const bx = Math.floor(cx / cell), by = Math.floor(cy / cell), bz = Math.floor(cz / cell);
-    let hit = -1;
+    // Of two in the same place, the one facing the same way.
+    const normal = collisionNormal(tri, 0), faces = (t) => { const n = collisionNormal(kcl.verts, t); return !n || !normal || n[0] * normal[0] + n[1] * normal[1] + n[2] * normal[2] >= 0; };
+    let hit = -1, turned = -1;
     for (let dx = -1; dx <= 1 && hit < 0; dx++) for (let dy = -1; dy <= 1 && hit < 0; dy++) for (let dz = -1; dz <= 1 && hit < 0; dz++) {
-      for (const t of byCentre.get(`${bx + dx},${by + dy},${bz + dz}`) || []) if (!used.has(t) && close(t, tri)) { hit = t; break; }
+      for (const t of byCentre.get(`${bx + dx},${by + dy},${bz + dz}`) || []) {
+        if (used.has(t) || !close(t, tri)) continue;
+        if (faces(t)) { hit = t; break; }
+        turned = t;
+      }
     }
-    if (hit >= 0) { used.add(hit); found.push([index, hit]); }
+    const t = hit >= 0 ? hit : turned;
+    if (t >= 0) { used.add(t); found.push([index, t, hit < 0]); }
   });
+  const twins = reversedTwins(kcl);
+  for (const [index, t, turned] of [...found]) if (twins[t] >= 0 && !used.has(twins[t])) { used.add(twins[t]); found.push([index, twins[t], !turned]); }
   return found;
 }
 
 // Collision arrays with the found triangles ([index in after, index in the collision]) moved to
-// their places in `after`; each keeps its flag (its surface may have been changed since).
+// their places in `after`; each keeps its flag and the side it faces (both may have been changed since).
 export function moveTriangles(kcl, pairs, after) {
   const verts = kcl.verts.slice(0, kcl.count * 9), flags = kcl.flags.slice(0, kcl.count);
-  for (const [index, t] of pairs) verts.set(after[index], t * 9);
+  for (const [index, t, turned] of pairs) {
+    const tri = after[index];
+    verts.set(turned ? [...tri.slice(0, 3), ...tri.slice(6, 9), ...tri.slice(3, 6)] : tri, t * 9);
+  }
   return { verts, flags };
 }
 

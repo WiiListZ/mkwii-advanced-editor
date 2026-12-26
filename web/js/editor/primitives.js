@@ -10,6 +10,7 @@ export const PRIMITIVE_DEFAULTS = {
   shape: 'box', width: 2000, height: 1000, depth: 2000,
   sides: 16, slices: 6, steps: 6, arc: 360, hollow: 0, ring: .25,
   taperX: 1, taperZ: 1, twist: 0, bend: 0, shearX: 0, shearZ: 0, bulge: 0, roughness: 0, seed: 1,
+  both: false, // a flat panel with a back: seen, and with collision solid, from both sides
 };
 const LIMITS = {
   width: [10, 100000], height: [10, 100000], depth: [10, 100000], sides: [3, 64], slices: [1, 48], steps: [2, 32], arc: [10, 360], hollow: [0, .95], ring: [.02, .49],
@@ -25,6 +26,7 @@ export function primitiveSpec(values = {}) {
     spec[key] = Math.max(low, Math.min(high, value));
   }
   for (const key of ['sides', 'slices', 'steps', 'seed']) spec[key] = Math.round(spec[key]);
+  spec.both = spec.shape === 'plane' && !!spec.both;
   return spec;
 }
 
@@ -170,7 +172,7 @@ const hash = (seed, x, y, z) => {
 };
 
 // Deformations, in this order: taper, shear, bulge, roughness, twist, bend. All along the height.
-function deform(p, spec) {
+function deform(p, spec, folded) {
   const h = spec.shape === 'plane' ? Math.max(spec.width, spec.depth) : spec.height;
   const t = spec.shape === 'plane' ? (p[0] + spec.width / 2) / spec.width : p[1] / h;
   let [x, y, z] = p;
@@ -193,21 +195,26 @@ function deform(p, spec) {
   }
   if (spec.bend) {
     // Curves the height axis into an arc of this angle, in the x direction.
-    const a = spec.bend * Math.PI / 180, radius = h / a, angle = a * (y / h), r = radius - x;
+    const a = spec.bend * Math.PI / 180, radius = h / a, angle = a * (y / h);
+    // What is farther in than the middle of the arc stops there: past it the shape would fold over
+    // itself, with faces turned inwards.
+    const r = folded ? radius - x : a > 0 ? Math.max(0, radius - x) : Math.min(0, radius - x);
     [x, y] = [radius - r * Math.cos(angle), r * Math.sin(angle)];
   }
   return [x, y, z];
 }
 
 // Triangles of a shape as flat [x, y, z] × 3 lists, base near y = 0 and centred on the origin.
-export function buildPrimitive(values) {
+// folded: with strong bends folding over themselves, as shapes were made before version 1.2.4.
+export function buildPrimitive(values, { folded = false } = {}) {
   const spec = primitiveSpec(values);
   const faces = shapeTriangles(spec);
+  if (spec.both) for (const [a, b, c] of [...faces]) faces.push([a, c, b]);
   if (faces.length > PRIMITIVE_MAX_TRIANGLES) throw new Error(`This shape has ${faces.length} triangles; the limit is ${PRIMITIVE_MAX_TRIANGLES}. Use fewer sides or slices.`);
   let low = Infinity;
   const tris = [];
   for (const face of faces) {
-    const moved = face.map((p) => deform(p, spec));
+    const moved = face.map((p) => deform(p, spec, folded));
     const u = moved[1].map((v, i) => v - moved[0][i]), w = moved[2].map((v, i) => v - moved[0][i]);
     if (Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) < 1e-4) continue;
     for (const p of moved) low = Math.min(low, p[1]);

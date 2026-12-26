@@ -1,4 +1,4 @@
-import { ShapeUtils, Triangle, Vector2, Vector3 } from 'three';
+import { DoubleSide, ShapeUtils, Triangle, Vector2, Vector3 } from 'three';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -8,9 +8,12 @@ const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u
 const len = (a) => Math.hypot(a[0], a[1], a[2]);
 const triNormal = ([a, b, c]) => cross(sub(b, a), sub(c, a));
 
+const showsBothSides = (mesh) => (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).some((material) => material?.side === DoubleSide);
+
 // Read the same posed vertices that the 3D viewport draws, including indexed and skinned meshes.
 // `transform` places an object model at one KMP instance without changing its shared template.
-export function modelCollisionTriangles(root, { vertexIndices = null, transform = null } = {}) {
+// `doubled`: a list that gets, for each triangle, whether its material shows both sides.
+export function modelCollisionTriangles(root, { vertexIndices = null, transform = null, doubled = null } = {}) {
   root.updateWorldMatrix(true, true);
   const tris = [], seen = new Set();
   const point = new Vector3();
@@ -38,23 +41,39 @@ export function modelCollisionTriangles(root, { vertexIndices = null, transform 
       if (ids.some((id) => id < 0 || id >= position.count)) continue;
       const tri = ids.map(read);
       if (mirrored) [tri[1], tri[2]] = [tri[2], tri[1]];
-      if (tri.flat().every(Number.isFinite) && len(triNormal(tri)) >= 1e-4) tris.push(tri);
+      if (!tri.flat().every(Number.isFinite) || len(triNormal(tri)) < 1e-4) continue;
+      tris.push(tri);
+      doubled?.push(showsBothSides(mesh));
     }
   });
   return tris;
 }
 
 // The triangles of a selected piece of the track model, where its bones put it at the first frame of
-// its animation (an animated model is elsewhere at any other moment).
-export function pieceTriangles(piece) {
+// its animation (an animated model is elsewhere at any other moment). `doubled`: as above.
+export function pieceTriangles(piece, doubled = null) {
   const { mesh, vertexIndices } = piece, posed = mesh?.userData.modelPart?.posed;
   if (!posed || !mesh.visible || (mesh.material && !Array.isArray(mesh.material) && !mesh.material.visible)) return [];
   const tris = [];
   for (let i = 0; i + 2 < vertexIndices.length; i += 3) {
     const tri = [0, 1, 2].map((k) => Array.from(posed.subarray(vertexIndices[i + k] * 3, vertexIndices[i + k] * 3 + 3)));
-    if (tri.flat().every(Number.isFinite) && len(triNormal(tri)) >= 1e-4) tris.push(tri);
+    if (!tri.flat().every(Number.isFinite) || len(triNormal(tri)) < 1e-4) continue;
+    tris.push(tri);
+    doubled?.push(showsBothSides(mesh));
   }
   return tris;
+}
+
+// The triangles, and a copy facing the other way of those that must be solid from both sides
+// (`doubled[i]`, or all of them). Not of the floors: nobody drives under them, and the other side of a
+// face looking down is a floor.
+export function withOtherSides(tris, doubled = null) {
+  const out = [];
+  tris.forEach((tri, i) => {
+    out.push(tri);
+    if ((!doubled || doubled[i]) && !isFloorTriangle(tri)) out.push([tri[0], tri[2], tri[1]]);
+  });
+  return out;
 }
 
 // Moves triangles by a Matrix4, keeping their normals pointing the same way when it mirrors.
@@ -100,6 +119,8 @@ export function simplifyCollisionTriangles(tris, target) {
     for (const tri of tris) {
       const ks = tri.map(id);
       if (ks[0] === ks[1] || ks[1] === ks[2] || ks[0] === ks[2]) continue;
+      // Moving its corners can turn a thin triangle over: it keeps the side it was solid on.
+      if (dot(triNormal(ks.map(at)), triNormal(tri)) < 0) [ks[1], ks[2]] = [ks[2], ks[1]];
       // Same corners in the same turning order is the same face; the opposite order is its back.
       const r = ks.indexOf(Math.min(...ks)), key = `${ks[r]}|${ks[(r + 1) % 3]}|${ks[(r + 2) % 3]}`;
       if (seen.has(key)) continue;
@@ -182,6 +203,73 @@ export function isFloorTriangle(tri) {
   return l > 0 && n[1] / l >= FLOOR_MIN_NORMAL_Y;
 }
 
+// The file keeps a triangle as a corner, normals and a height, so corners read back drift a little.
+export const KCL_DRIFT = 4;
+
+// Unit normal of a triangle of the KCL, or null when it has no area.
+// The same triangles in another version of the collision, found by their corners: their numbers change
+// when others are added or taken away before them. Those that are gone are left out.
+export function followTriangles(from, to, tris) {
+  const key = (v, t) => { let s = ''; for (let i = t * 9; i < t * 9 + 9; i++) s += Math.round(v[i]) + ','; return s; };
+  const wanted = new Map();
+  for (const t of tris) if ((t + 1) * 9 <= from.length) { const k = key(from, t); wanted.set(k, [...(wanted.get(k) || []), t]); }
+  const found = new Map();
+  for (let t = 0; t * 9 < to.length && wanted.size; t++) {
+    const k = key(to, t), list = wanted.get(k);
+    if (!list) continue;
+    found.set(list.shift(), t);
+    if (!list.length) wanted.delete(k);
+  }
+  return tris.filter((t) => found.has(t)).map((t) => found.get(t));
+}
+
+export function collisionNormal(v, t) {
+  const o = t * 9;
+  const ax = v[o + 3] - v[o], ay = v[o + 4] - v[o + 1], az = v[o + 5] - v[o + 2];
+  const bx = v[o + 6] - v[o], by = v[o + 7] - v[o + 1], bz = v[o + 8] - v[o + 2];
+  const n = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx], l = Math.hypot(n[0], n[1], n[2]);
+  return l > 0 ? [n[0] / l, n[1] / l, n[2] / l] : null;
+}
+
+const twinCache = new WeakMap();
+// For each triangle, the one with the same corners that faces the other way, or -1.
+export function reversedTwins(kcl) {
+  if (!kcl?.count) return new Int32Array(0);
+  const known = twinCache.get(kcl.verts);
+  if (known?.length === kcl.count) return known;
+  const v = kcl.verts, twins = new Int32Array(kcl.count).fill(-1), cells = new Map(), cell = 64;
+  const key = (x, y, z) => ((x + 32768) * 65536 + (y + 32768)) * 65536 + (z + 32768);
+  const centre = (t, a) => (v[t * 9 + a] + v[t * 9 + 3 + a] + v[t * 9 + 6 + a]) / 3;
+  const sameCorners = (t, u) => {
+    for (let c = 0; c < 9; c += 3) {
+      let near = false;
+      for (let d = 0; d < 9 && !near; d += 3) near = Math.hypot(v[t * 9 + c] - v[u * 9 + d], v[t * 9 + c + 1] - v[u * 9 + d + 1], v[t * 9 + c + 2] - v[u * 9 + d + 2]) <= KCL_DRIFT;
+      if (!near) return false;
+    }
+    return true;
+  };
+  for (let t = 0; t < kcl.count; t++) {
+    if (kcl.valid && !kcl.valid[t]) continue;
+    const c = [centre(t, 0), centre(t, 1), centre(t, 2)];
+    const lo = c.map((x) => Math.floor((x - KCL_DRIFT) / cell)), hi = c.map((x) => Math.floor((x + KCL_DRIFT) / cell));
+    let normal = null;
+    for (let x = lo[0]; x <= hi[0] && twins[t] < 0; x++) for (let y = lo[1]; y <= hi[1] && twins[t] < 0; y++) for (let z = lo[2]; z <= hi[2] && twins[t] < 0; z++) {
+      for (const u of cells.get(key(x, y, z)) || []) {
+        if (twins[u] >= 0 || !sameCorners(t, u)) continue;
+        normal ||= collisionNormal(v, t);
+        const other = normal && collisionNormal(v, u);
+        if (!other || normal[0] * other[0] + normal[1] * other[1] + normal[2] * other[2] > -0.9) continue;
+        twins[t] = u; twins[u] = t;
+        break;
+      }
+    }
+    const home = key(Math.floor(c[0] / cell), Math.floor(c[1] / cell), Math.floor(c[2] / cell)), list = cells.get(home);
+    if (list) list.push(t); else cells.set(home, [t]);
+  }
+  twinCache.set(v, twins);
+  return twins;
+}
+
 // Append a triangle to editable KCL geometry. The game uses triangle winding for its normal.
 export function appendCollisionTriangle(kcl, points, flag) {
   if (points.length !== 3 || points.some((p) => p.length !== 3 || p.some((n) => !Number.isFinite(n)))) {
@@ -217,14 +305,15 @@ export function appendCollisionTriangles(kcl, tris, flag) {
 
 // ---- Shapes ---------------------------------------------------------------------------------
 // Shapes drawn with clicks on the track, turned into collision triangles. `points` are the clicks.
+// `flat`: a face with no thickness, which stops karts only from the side it faces.
 export const COLLISION_SHAPES = {
-  triangle: { label: 'Triangle', points: 3, help: 'Three corners.' },
-  rectangle: { label: 'Rectangle', points: 3, help: 'Two corners of one side, then a point for the width (works on slopes: ramps, floors).' },
-  wall: { label: 'Wall', points: 2, help: 'Two points on the ground; it rises by the height.' },
+  triangle: { label: 'Triangle', points: 3, flat: true, help: 'Three corners.' },
+  rectangle: { label: 'Rectangle', points: 3, flat: true, help: 'Two corners of one side, then a point for the width (works on slopes: ramps, floors).' },
+  wall: { label: 'Wall', points: 2, flat: true, help: 'Two points on the ground; it rises by the height.' },
   box: { label: 'Box', points: 2, help: 'Two opposite corners on the ground; it rises by the height.' },
   cylinder: { label: 'Cylinder', points: 2, help: 'Centre, then a point on the edge; it rises by the height.' },
   sphere: { label: 'Sphere', points: 2, help: 'Centre, then a point on the surface.' },
-  polygon: { label: 'Polygon', points: Infinity, help: 'Any number of corners. Enter, or a click on the first point, closes it.' },
+  polygon: { label: 'Polygon', points: Infinity, flat: true, help: 'Any number of corners. Enter, or a click on the first point, closes it.' },
 };
 
 // Triangles of a shape. Open surfaces face the camera (`eye`), closed solids face outwards.
@@ -332,7 +421,9 @@ export function duplicateCollisionTriangles(kcl, selected, offsetY = 100) {
 // when all its corners lie inside the model's bounds and on its surface (within \`tolerance\`), facing
 // the same way as the model there — model surfaces and their simplified version — or when its
 // corners are corners of the model's collision box (\`box\` triangles). Road and walls under or around
-// the object have corners outside its bounds, or face another way, and are left alone.
+// the object have corners outside its bounds, or face another way, and are left alone. The other side
+// of a wall that is solid from both belongs to it too, and so does a wall turned round since: one with
+// the corners of a triangle of the model.
 export function collisionOfModel(kcl, placed, box = [], tolerance = 20) {
   if (!kcl?.count || !placed.length) return [];
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -345,6 +436,8 @@ export function collisionOfModel(kcl, placed, box = [], tolerance = 20) {
   });
   const corners = box.flat().map((p) => new Vector3(...p));
   const closest = new Vector3(), point = new Vector3(), triangle = new Triangle();
+  const near = (p, q) => Math.hypot(p[0] - q.x, p[1] - q.y, p[2] - q.z) <= KCL_DRIFT;
+  const sameCorners = (pts) => model.some((m) => pts.every((p) => near(p, m.a) || near(p, m.b) || near(p, m.c)));
   const out = [];
   const v = kcl.verts;
   for (let t = 0; t < kcl.count; t++) {
@@ -363,9 +456,11 @@ export function collisionOfModel(kcl, placed, box = [], tolerance = 20) {
         return closest.distanceTo(point) <= tolerance && m.n.dot(normal) > -0.3;
       });
     });
-    if (onSurface) out.push(t);
+    if (onSurface || (Math.abs(normal.y) < 0.5 && sameCorners(pts))) out.push(t);
   }
-  return out;
+  const twins = reversedTwins(kcl), found = new Set(out);
+  for (const t of out) if (twins[t] >= 0 && Math.abs(collisionNormal(v, t)?.[1] ?? 1) < 0.5) found.add(twins[t]);
+  return [...found];
 }
 
 export function deleteCollisionTriangles(kcl, selected, { allowEmpty = false } = {}) {

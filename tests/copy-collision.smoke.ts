@@ -38,8 +38,8 @@ try {
   const answer = async (action: string, include: boolean, remember: boolean) => {
     await page.waitForFunction((action) => [...document.querySelectorAll('[role="dialog"][data-state="open"]')].some((d) => d.textContent?.includes(`${action} collision too?`)), {}, action);
     check(await page.evaluate(() => document.querySelector('[role="dialog"][data-state="open"]')?.textContent?.includes("12 matching course collision triangles")), "the prompt identifies the matching collision");
-    if (!include) await page.click('[aria-label="Include collision"]');
-    if (remember) await page.click('[aria-label="Remember collision copy choice"]');
+    if (!include) await page.click('[role="dialog"][data-state="open"] [aria-label="Include collision"]');
+    if (remember) await page.click('[role="dialog"][data-state="open"] [aria-label="Remember collision copy choice"]');
     await page.evaluate((action) => { ([...document.querySelectorAll('[role="dialog"][data-state="open"] button')].find((b) => b.textContent?.trim() === action) as HTMLElement).click(); }, action);
   };
   await load(pathA); await model();

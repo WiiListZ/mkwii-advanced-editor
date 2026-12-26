@@ -21,19 +21,62 @@ function remapValue(v, removed, none) {
 }
 
 // Force-recalculation areas (type 4) name an enemy point by its place in the whole ENPT section.
-// Call before a change that reorders or removes enemy points; the returned function, called after
-// it, points each area at the same point again (or at the next one that is left, when it went).
+// Call before a change that adds, reorders or removes enemy points; the returned function, called after
+// it, points each area at the same point again (or at the next one that is left, when it went; or at the
+// nearest one, when the whole route was made anew).
 function keepEnemyPointLinks(k) {
-  const before = k.ENPT.flatMap((g) => g.points.map((p) => p.uid));
+  const before = k.ENPT.flatMap((g) => g.points).map((p) => ({ uid: p.uid, pos: p.pos }));
   return () => {
-    const after = new Map(k.ENPT.flatMap((g) => g.points.map((p) => p.uid)).map((uid, j) => [uid, j]));
+    const points = k.ENPT.flatMap((g) => g.points), after = new Map(points.map((p, j) => [p.uid, j]));
+    const anew = points.length && !before.some((p) => after.has(p.uid));
     for (const a of k.AREA) {
       if (a.type !== 4 || a.enemyPoint >= before.length) continue;
       let j = a.enemyPoint;
-      while (j < before.length && !after.has(before[j])) j++;
-      a.enemyPoint = j < before.length ? after.get(before[j]) : Math.max(0, after.size - 1);
+      if (anew) {
+        const [x, y, z] = before[j].pos, far = ({ pos }) => (pos[0] - x) ** 2 + (pos[1] - y) ** 2 + (pos[2] - z) ** 2;
+        a.enemyPoint = points.reduce((best, p, i) => (far(p) < far(points[best]) ? i : best), 0);
+        continue;
+      }
+      while (j < before.length && !after.has(before[j].uid)) j++;
+      a.enemyPoint = j < before.length ? after.get(before[j].uid) : Math.max(0, after.size - 1);
     }
   };
+}
+
+// Elements whose ID is their place in the section.
+const NUMBERED = ['JGPT', 'CNPT', 'MSPT'];
+
+// From one angle to another the short way: 170 to -170 passes 180, not 0.
+const turnBetween = (a, b, t) => a + (((b - a) % 360 + 540) % 360 - 180) * t;
+
+// Point `i` of group `gi` becomes the first of its section. A loop made of one group is turned round so
+// the point leads it; otherwise its group is split there and the part from the point on moves to the front.
+function leadSection(k, kind, gi, i) {
+  const groups = k[kind], g = groups[gi];
+  let lead = gi;
+  if (i > 0) {
+    const selfLoop = g.next.length === 1 && g.next[0] === gi && g.prev.length === 1 && g.prev[0] === gi;
+    if (selfLoop) g.points = [...g.points.slice(i), ...g.points.slice(0, i)];
+    else {
+      // Split: [0, i) stays, [i, end) becomes a new group that keeps the old way out.
+      const tail = { ...make.group(g.points.slice(i)), prev: [gi], next: [...g.next] };
+      for (const key of ['setting1', 'setting2']) if (key in g) tail[key] = g[key];
+      g.points = g.points.slice(0, i);
+      const ni = groups.length;
+      for (const n of tail.next) if (groups[n]) groups[n].prev = groups[n].prev.map((v) => (v === gi ? ni : v));
+      g.next = [ni];
+      groups.push(tail);
+      lead = ni;
+    }
+  }
+  if (lead !== 0) {
+    // Group `lead` moves to index 0; the others keep their order.
+    const order = [lead, ...groups.map((_, j) => j).filter((j) => j !== lead)];
+    const to = new Map(order.map((from, j) => [from, j]));
+    const moved = order.map((j) => groups[j]);
+    for (const grp of moved) { grp.prev = grp.prev.map((v) => to.get(v) ?? v); grp.next = grp.next.map((v) => to.get(v) ?? v); }
+    k[kind] = moved;
+  }
 }
 
 // Centre of copied entries (used to paste them around a target point).
@@ -114,6 +157,7 @@ export class Ops {
     const files = doc.szs ? (extra.files || []).filter((f) => !findFile(doc.szs, f.path)) : [];
 
     doc.change(`Add ${kind}`, () => {
+      const relinkAreas = keepEnemyPointLinks(k);
       switch (kind) {
         case 'ENPT':
         case 'ITPT':
@@ -189,6 +233,7 @@ export class Ops {
       }
       // Model files that come with the element (an object from another track).
       for (const f of files) setFilePath(doc.szs, f.path, f.data);
+      relinkAreas();
       doc.invalidate();
       if (newKey) doc.selection = new Set([String(newKey)]);
     }, { archivePaths: files.map((f) => f.path) });
@@ -243,7 +288,7 @@ export class Ops {
   // Validator fix: a route for every object that must follow one but has none.
   addMissingObjectRoutes() {
     let fixed = 0;
-    this.doc.change('Add missing object routes', () => { fixed = addMissingObjectRoutes(this.k, this.objectDocumentation); this.doc.invalidate(); });
+    this.doc.change('Add missing object routes', () => { fixed = addMissingObjectRoutes(this.k, this.objectDocumentation); this.doc.invalidate(); }, { onlyKmp: true });
     return fixed;
   }
 
@@ -251,7 +296,7 @@ export class Ops {
   // `alongside` runs in the same undo step (the editor removes the deleted objects' generated collision there).
   deleteSelection(alongside = null) {
     const doc = this.doc;
-    const infos = doc.selectedInfos();
+    const infos = doc.selectedInfos().filter((info) => info.kind !== 'STGI'); // the track settings always stay
     if (!infos.length) return 0;
     doc.change('Delete', () => {
       alongside?.();
@@ -307,7 +352,9 @@ export class Ops {
   removeFlat(kind, removed) {
     if (!removed.size) return;
     const k = this.k;
+    const numbered = NUMBERED.includes(kind) && k[kind].every((e, i) => e.id === i);
     k[kind] = k[kind].filter((_, i) => !removed.has(i));
+    if (numbered) k[kind].forEach((e, i) => { e.id = i; });
     if (kind === 'JGPT') for (const g of k.CKPT) for (const cp of g.points) cp.respawn = Math.max(0, remapValue(cp.respawn, removed, 0) ?? 0);
     if (kind === 'CAME') {
       for (const a of k.AREA) a.camera = remapValue(a.camera, removed, 0xFF);
@@ -334,7 +381,48 @@ export class Ops {
     const parents = new Set(infos.filter((i) => i.kind === 'GROUP' || i.kind === 'ROUTE').map((i) => i.item.uid));
     return infos
       .filter((i) => !(i.group && parents.has(i.group.uid)) && !(i.route && parents.has(i.route.uid)))
-      .map((i) => ({ kind: i.kind, section: i.section || null, item: structuredClone(i.item), after: i.item.uid }));
+      .map((i) => ({ kind: i.kind, section: i.section || null, item: structuredClone(i.item), after: i.item.uid, links: this.linksOf(i.kind, i.item) }));
+  }
+
+  // What a copied element refers to by number, kept as the elements themselves: the numbers can mean
+  // something else by the time it is pasted (a route deleted in between, or another track).
+  linksOf(kind, item) {
+    const k = this.k, links = {};
+    if (['GOBJ', 'AREA', 'CAME'].includes(kind) && k.POTI[item.route]) links.route = structuredClone(k.POTI[item.route]);
+    if (kind === 'AREA') {
+      if (k.CAME[item.camera]) links.camera = k.CAME[item.camera].uid;
+      if (item.type === 4) links.enemyPoint = k.ENPT.flatMap((g) => g.points)[item.enemyPoint]?.uid;
+    }
+    if (kind === 'CKPT' && k.JGPT[item.respawn]) links.respawn = k.JGPT[item.respawn].uid;
+    return links;
+  }
+
+  // The numbers of pasted copies, from what their originals referred to. A route the track does not have
+  // comes along; the rest is left out. `made`: uid of an original -> uid of its copy in this paste.
+  relinkCopies(copies, made, shift) {
+    const k = this.k, brought = new Map();
+    const place = (list, uid) => { const at = (u) => (u === undefined ? -1 : list.findIndex((e) => e.uid === u)); const copy = at(made.get(uid)); return copy >= 0 ? copy : at(uid); };
+    for (const { kind, copy, links } of copies) {
+      if (!links) continue;
+      if (links.route) {
+        let index = place(k.POTI, links.route.uid);
+        if (index < 0) index = place(k.POTI, brought.get(links.route.uid));
+        if (index < 0) {
+          const route = this.doc.cloneEntity(links.route);
+          shift(route);
+          k.POTI.push(route);
+          brought.set(links.route.uid, route.uid);
+          index = k.POTI.length - 1;
+        }
+        copy.route = index;
+      }
+      if (kind === 'AREA' && links.camera !== undefined) { const at = place(k.CAME, links.camera); copy.camera = at < 0 ? 0xFF : at; }
+      if (kind === 'AREA' && links.enemyPoint !== undefined) { const at = place(k.ENPT.flatMap((g) => g.points), links.enemyPoint); copy.enemyPoint = at < 0 ? 0xFF : at; }
+      if (kind === 'CKPT' && links.respawn !== undefined) {
+        const at = place(k.JGPT, links.respawn);
+        copy.respawn = at >= 0 ? at : this.nearestRespawn((copy.left[0] + copy.right[0]) / 2, (copy.left[1] + copy.right[1]) / 2);
+      }
+    }
   }
 
   // Inserts fresh copies moved by `delta` ([dx, dy, dz]); route points go after their original
@@ -350,8 +438,9 @@ export class Ops {
       if (it.left) { it.left = [it.left[0] + dx, it.left[1] + dz]; it.right = [it.right[0] + dx, it.right[1] + dz]; }
       if (it.points) it.points.forEach(shift);
     };
-    const newKeys = [];
+    const newKeys = [], copies = [], made = new Map();
     doc.change(label, () => {
+      const relinkAreas = keepEnemyPointLinks(k);
       for (const entry of entries) {
         const copy = doc.cloneEntity(entry.item);
         shift(copy);
@@ -369,11 +458,16 @@ export class Ops {
         } else if (FLAT.includes(entry.kind)) {
           // Appended: other sections refer to cameras, areas and respawns by index.
           if (entry.kind === 'CAME') copy.next = 0xFF;
+          if (NUMBERED.includes(entry.kind)) copy.id = k[entry.kind].length;
           k[entry.kind].push(copy);
         } else continue;
         doc.invalidate();
         newKeys.push(String(copy.uid));
+        copies.push({ kind: entry.kind, copy, links: entry.links });
+        made.set(entry.after, copy.uid);
       }
+      relinkAreas();
+      this.relinkCopies(copies, made, shift);
       doc.invalidate();
       doc.selection = new Set(newKeys);
       if (newKeys.length) withCopies?.();
@@ -411,7 +505,7 @@ export class Ops {
         const y = doc.heights.groundBelow(p[0], p[2], p[1] + 1000, 0) ?? doc.heights.heightAt(p[0], p[2]);
         if (y !== null) { p[1] = info.kind === 'JGPT' ? y + 0 : y; n++; }
       }
-    }, { structural: false });
+    }, { structural: false, onlyKmp: true });
     return n;
   }
 
@@ -421,30 +515,35 @@ export class Ops {
       const groups = this.k[kind];
       const n = groups.length;
       groups.forEach((g, i) => { g.next = [(i + 1) % n]; g.prev = [(i - 1 + n) % n]; });
-    });
+    }, { onlyKmp: true });
   }
 
   itemRouteFromEnemy() {
+    if (!this.k.ENPT.some((g) => g.points.length)) return 'There is no enemy route to copy from.';
     this.doc.change('Item route from enemy route', () => {
       this.k.ITPT = this.k.ENPT.map((g) => ({
         ...make.group(g.points.map((p) => ({ ...make.ITPT([...p.pos]), width: p.width }))),
         prev: [...g.prev], next: [...g.next],
       }));
-    });
+    }, { onlyKmp: true });
   }
 
   enemyRouteFromItem() {
+    if (!this.k.ITPT.some((g) => g.points.length)) return 'There is no item route to copy from.';
     this.doc.change('Enemy route from item route', () => {
+      const relinkAreas = keepEnemyPointLinks(this.k);
       this.k.ENPT = this.k.ITPT.map((g) => ({
         ...make.group(g.points.map((p) => ({ ...make.ENPT([...p.pos]), width: p.width }))),
         prev: [...g.prev], next: [...g.next],
       }));
-    });
+      relinkAreas();
+    }, { onlyKmp: true });
   }
 
   // Creates checkpoints across the enemy route. every = use one enemy point out of N.
   checkpointsFromEnemy({ every = 1, width = 3000, auto = true, keyCount = 3 }) {
     const k = this.k;
+    if (!k.ENPT.some((g) => g.points.length)) return 'Create the enemy (CPU) route first: checkpoints are generated along it.';
     this.doc.change('Checkpoints from enemy route', () => {
       k.CKPT = k.ENPT.map((g, gi) => {
         const pts = [];
@@ -483,6 +582,7 @@ export class Ops {
   // One respawn every N checkpoints, facing forward; then reassigns the checkpoints.
   respawnsFromCheckpoints(every = 4) {
     const k = this.k, doc = this.doc;
+    if (!k.CKPT.some((g) => g.points.length)) return 'Create the checkpoints first: respawns are placed along them.';
     doc.change('Respawns from checkpoints', () => {
       k.JGPT = [];
       for (const g of k.CKPT) {
@@ -518,25 +618,39 @@ export class Ops {
     }
   }
 
-  assignRespawns() { this.doc.change('Assign respawns to checkpoints', () => this.assignRespawnsNoHistory()); }
+  assignRespawns() { this.doc.change('Assign respawns to checkpoints', () => this.assignRespawnsNoHistory(), { onlyKmp: true }); }
 
   renumberIds() {
     this.doc.change('Renumber IDs', () => {
       this.k.JGPT.forEach((e, i) => (e.id = i));
       this.k.CNPT.forEach((e, i) => (e.id = i));
       this.k.MSPT.forEach((e, i) => (e.id = i));
-    });
+    }, { onlyKmp: true });
   }
 
   reverseRoute(kind) {
     this.doc.change('Reverse direction', () => {
-      if (kind === 'POTI') { for (const r of this.k.POTI) r.points.reverse(); return; }
-      for (const g of this.k[kind]) {
+      const k = this.k, relinkAreas = keepEnemyPointLinks(k);
+      if (kind === 'POTI') { for (const r of k.POTI) r.points.reverse(); return; }
+      for (const g of k[kind]) {
         g.points.reverse();
         [g.prev, g.next] = [g.next, g.prev];
         if (kind === 'CKPT') for (const cp of g.points) [cp.left, cp.right] = [cp.right, cp.left];
       }
-    });
+      if (kind === 'CKPT') {
+        // The lap line leads the section again, and the key checkpoints count up from it the other way.
+        const gi = k.CKPT.findIndex((g) => g.points.some((cp) => cp.type === 0));
+        if (gi >= 0) leadSection(k, 'CKPT', gi, k.CKPT[gi].points.findIndex((cp) => cp.type === 0));
+        const all = k.CKPT.flatMap((g) => g.points), last = Math.max(0, ...all.map((cp) => cp.type).filter((t) => t !== 0xFF));
+        for (const cp of all) if (cp.type > 0 && cp.type !== 0xFF) cp.type = last + 1 - cp.type;
+      } else {
+        // The way that led to the start now leads out of it: it comes first.
+        const first = k[kind][0]?.next[0];
+        if (first && k[kind][first]) leadSection(k, kind, first, 0);
+      }
+      relinkAreas();
+      this.doc.invalidate();
+    }, { onlyKmp: true });
   }
 
   swapCheckpointSides(onlySelected) {
@@ -544,7 +658,7 @@ export class Ops {
     const sel = onlySelected ? new Set(doc.selectedInfos({ expandGroups: true }).filter((i) => i.kind === 'CKPT').map((i) => i.item.uid)) : null;
     doc.change('Swap checkpoint left/right', () => {
       for (const g of this.k.CKPT) for (const cp of g.points) if (!sel || sel.has(cp.uid)) [cp.left, cp.right] = [cp.right, cp.left];
-    });
+    }, { onlyKmp: true });
   }
 
   // Turns the selected items to face along the nearest enemy route.
@@ -557,7 +671,7 @@ export class Ops {
         const dir = this.nearestEnemyDir(it.pos[0], it.pos[2]);
         if (dir) it.rot = [it.rot[0], yawFromDir(dir[0], dir[1]), it.rot[2]];
       }
-    }, { structural: false });
+    }, { structural: false, onlyKmp: true });
   }
 
   // Spreads selected points evenly between the first and the last one.
@@ -571,15 +685,14 @@ export class Ops {
         const t = i / (infos.length - 1);
         info.item.pos = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
       });
-    }, { structural: false });
+    }, { structural: false, onlyKmp: true });
     return true;
   }
 
   // ---- Path tools (as in Lorenzi's KMP Editor) -------------------------------------
   // The selected point becomes the first of the whole section: the CPU drivers start at the first
-  // enemy point, the first start is the one the game uses. A loop made of one group is turned round
-  // so the point leads it; otherwise its group is split there and the part from the point on is
-  // moved to the front. Every index that points into the section follows.
+  // enemy point, the first start is the one the game uses (see leadSection). Every index that points
+  // into the section follows.
   makeFirstPoint() {
     const doc = this.doc, p = doc.primary;
     if (!p) return 'Select a point first.';
@@ -591,34 +704,11 @@ export class Ops {
       return null;
     }
     if (!GROUPED.includes(p.kind)) return 'Only points of routes and starts have a first one.';
-    const kind = p.kind, groups = k[kind], gi = p.groupIndex, i = p.index;
+    const kind = p.kind, gi = p.groupIndex, i = p.index;
     if (gi === 0 && i === 0) return 'It is the first already.';
     const relinkAreas = keepEnemyPointLinks(k);
     doc.change('Make first point', () => {
-      let g = groups[gi], lead = gi;
-      if (i > 0) {
-        const selfLoop = g.next.length === 1 && g.next[0] === gi && g.prev.length === 1 && g.prev[0] === gi;
-        if (selfLoop) g.points = [...g.points.slice(i), ...g.points.slice(0, i)];
-        else {
-          // Split: [0, i) stays, [i, end) becomes a new group that keeps the old way out.
-          const tail = { ...make.group(g.points.slice(i)), prev: [gi], next: [...g.next] };
-          for (const key of ['setting1', 'setting2']) if (key in g) tail[key] = g[key];
-          g.points = g.points.slice(0, i);
-          const ni = groups.length;
-          for (const n of tail.next) groups[n].prev = groups[n].prev.map((v) => (v === gi ? ni : v));
-          g.next = [ni];
-          groups.push(tail);
-          lead = ni;
-        }
-      }
-      if (lead !== 0) {
-        // Group `lead` moves to index 0; the others keep their order.
-        const order = [lead, ...groups.map((_, j) => j).filter((j) => j !== lead)];
-        const to = new Map(order.map((from, j) => [from, j]));
-        const moved = order.map((j) => groups[j]);
-        for (const grp of moved) { grp.prev = grp.prev.map((v) => to.get(v)); grp.next = grp.next.map((v) => to.get(v)); }
-        k[kind] = moved;
-      }
+      leadSection(k, kind, gi, i);
       relinkAreas();
       doc.invalidate();
     });
@@ -641,7 +731,7 @@ export class Ops {
         g.next = [first, ...g.next.filter((n) => n !== first)];
         changed++;
       }
-    });
+    }, { onlyKmp: true });
     return changed ? null : 'It is already the first way at every fork that leads to it.';
   }
 
@@ -671,7 +761,7 @@ export class Ops {
           g.next = next; g.prev = prev;
         });
       }
-    });
+    }, { onlyKmp: true });
     return removed ? null : 'There was no link between them.';
   }
 
@@ -691,17 +781,21 @@ export class Ops {
     const lerp = (x, y, t) => x.map((v, j) => v + (y[j] - v) * t);
     const keys = [];
     doc.change('Fill in between', () => {
-      const made = [];
+      const made = [], relinkAreas = keepEnemyPointLinks(this.k);
       for (let n = 1; n <= count; n++) {
         const t = n / (count + 1), copy = doc.cloneEntity(a.item);
         copy.pos = lerp(a.item.pos, b.item.pos, t);
-        if (a.item.rot && b.item.rot) copy.rot = lerp(a.item.rot, b.item.rot, t);
+        if (a.item.rot && b.item.rot) copy.rot = a.item.rot.map((v, j) => turnBetween(v, b.item.rot[j], t));
         if (a.item.scale && b.item.scale) copy.scale = lerp(a.item.scale, b.item.scale, t);
         if ('width' in a.item && 'width' in b.item) copy.width = a.item.width + (b.item.width - a.item.width) * t;
         made.push(copy);
       }
       if (grouped) a.list.splice(a.index + 1, 0, ...made);
-      else this.k[kind].push(...made);
+      else {
+        if (NUMBERED.includes(kind)) made.forEach((m, n) => { m.id = this.k[kind].length + n; });
+        this.k[kind].push(...made);
+      }
+      relinkAreas();
       keys.push(...made.map((m) => String(m.uid)));
       doc.invalidate();
       doc.selection = new Set(keys);

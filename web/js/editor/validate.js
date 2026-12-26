@@ -8,6 +8,8 @@ import { missingRequiredSettings, objectNeedsRoute, routeRequired } from '../dat
 import { OBJECT_FILES } from '../data/object-files.js';
 import { introIndex, selectionIndex } from './cameras.js';
 import { geometryIssues } from './geometry-check.js';
+import { solidBothSides, wallsFacingAway } from './collision-sides.js';
+import { KCL_MAX_TRIANGLES } from './collision.js';
 import { usageIssues } from './track-limits.js';
 import { fixIntroShots, introShotIssues } from './intro-keys.js';
 import { GOAL_VIEW } from './trackgen.js';
@@ -252,6 +254,17 @@ export function validate(doc, ops, objectNames) {
     }
     if (cannons > k.CNPT.length) crash(`The collision has cannon ${cannons - 1}, but the KMP has ${k.CNPT.length} cannon destination${k.CNPT.length === 1 ? '' : 's'} (CNPT): the game crashes when a kart touches it.`);
     if (ice && doc.szs && !findFile(doc.szs, 'ice.brres')) add('warning', 'The collision uses a fall boundary that needs ice.brres, which the SZS does not contain: the Wii may freeze when a kart falls.');
+    // Walls turned the wrong way: they look right, but karts go through them. The original tracks have
+    // a few on purpose: never more than 4% of the walls met along a race track.
+    const { away, met, seen } = wallsFacingAway(doc.kcl, k.ENPT);
+    if (away.length) {
+      const many = race && met >= 8 && met > (seen + met) * .06, one = away.length === 1;
+      issues.push({
+        level: many ? 'warning' : 'info', tris: away,
+        msg: `${away.length.toLocaleString()} wall triangle${one ? '' : 's'} of the collision face${one ? 's' : ''} away from the road. A wall is solid only from the side it faces: coming from the road, karts go through ${one ? 'it' : 'them'}.`,
+        fix: doc.kcl.count + away.length <= KCL_MAX_TRIANGLES ? { label: 'Make them solid from both sides', run: () => doc.change('Walls solid from both sides', () => doc.setKCL(solidBothSides(doc.kcl, away).kcl, true)) } : null,
+      });
+    }
     if (doc.heights) {
       for (const s of k.KTPT) {
         const y = doc.heights.groundBelow(s.pos[0], s.pos[2], s.pos[1] + 200, 0);

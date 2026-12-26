@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { findFile, isU8, newSzsTree, parseU8, setFilePath } from '../formats/u8.js';
 import { isYaz0, yaz0Decompress } from '../formats/yaz0.js';
 import { parseBRRES } from '../formats/brres.js';
-import { BrresModelBuilder, mainModel, bindSRT, bindCHR, bindPAT, bindCLR } from './brresmodel.js';
+import { BrresModelBuilder, keep, mainModel, bindSRT, bindCHR, bindPAT, bindCLR } from './brresmodel.js';
 import { parseBLIGHT } from '../formats/gx.js';
 
 export class GameAssets {
@@ -42,7 +42,9 @@ export class GameAssets {
       const bsp = this.common && findFile(this.common, `bsp/${stem}.bsp`);
       const disp = this.common && findFile(this.common, 'kartDriverDispParam.bin');
       const bike = this.common && findFile(this.common, 'bikePartsDispParam.bin');
+      const old = this.kart;
       this.kart = buildKart(tree, bsp?.data || null, driverOffset(disp?.data, seat?.vehicle ?? VEHICLE_ID[stem] ?? 1, seat?.character ?? 0), bikeParts(bike?.data, (seat?.vehicle ?? FIRST_BIKE) - FIRST_BIKE));
+      this.viewport.retireModel(old?.template);
       this.viewport.clearCache();
     } catch (e) {
       console.warn('Kart model not loaded:', e);
@@ -108,15 +110,24 @@ export class GameAssets {
     return pending;
   }
 
+  // Object models no longer valid (all of them, or one): made again when next asked for.
+  forgetObjects(id) {
+    for (const key of id === undefined ? [...this.objects.keys()] : [id]) {
+      this.viewport.retireModel(this.objects.get(key)?.template);
+      this.objects.delete(key);
+    }
+  }
+
   setObjectInfo(info) {
     this.objectInfo = info || {};
-    this.objects.clear();
+    this.forgetObjects();
   }
 
   setCommon(tree) {
     this.common = tree;
+    this.viewport.retireModel(this.lakituModel?.template);
     this.lakituModel = undefined;
-    this.objects.clear();
+    this.forgetObjects();
     this.brresCache.clear();
     this.refreshSRT();
   }
@@ -126,7 +137,7 @@ export class GameAssets {
     if (tree && tree === this.track && this.built) return this.refreshTrack(tree);
     const version = ++this.trackVersion;
     this.track = tree;
-    this.objects.clear();
+    this.forgetObjects();
     this.brresCache.clear();
     this.srt = [];
     this.built = null;
@@ -193,10 +204,10 @@ export class GameAssets {
     // then replaces the Common.szs or tracks folder model). Other files (the collision, the editor's
     // own notes…) leave them as they are: making them all again takes a while on a large track.
     let objectsChanged = false;
-    if (lights && this.objects.size) { this.objects.clear(); objectsChanged = true; }
+    if (lights && this.objects.size) { this.forgetObjects(); objectsChanged = true; }
     else if ([...changed].some((path) => /\.brres$/i.test(path) && !/(^|\/)(course|vrcorn)_model\.brres$/i.test(path))) {
       for (const [id, found] of this.objects) {
-        if (!found || found.from === 'track' || this.resourceNames(id).some((n) => touched(`${n}.brres`.toLowerCase()))) { this.objects.delete(id); objectsChanged = true; }
+        if (!found || found.from === 'track' || this.resourceNames(id).some((n) => touched(`${n}.brres`.toLowerCase()))) { this.forgetObjects(id); objectsChanged = true; }
       }
     }
     const vp = this.viewport;
@@ -245,8 +256,8 @@ export class GameAssets {
     try {
       const builder = new BrresModelBuilder(b);
       const group = builder.build(model, { skinned: !!chr && opts.skinned !== false, lit: opts.lit });
-      group.userData.source = { brres: b, model };
-      group.userData.chrBindings = [...b.chr.values()].map((animation) => bindCHR(animation, group)).filter(Boolean);
+      keep(group, 'source', { brres: b, model });
+      keep(group, 'chrBindings', [...b.chr.values()].map((animation) => bindCHR(animation, group)).filter(Boolean));
       // A BRRES can have several SRT0 groups ("course", "course2"…), each animating different
       // materials. Bind all of them; prefer the model's own group if a slot appears twice.
       const ordered = (map) => [...map.values()].sort((x, y) => Number(y.name === model.name || y.name === preferred) - Number(x.name === model.name || x.name === preferred));
@@ -317,7 +328,7 @@ function buildLakitu(brres) {
     const hair = builder.build(hairModel, { lit: null });
     hair.position.set(0, -8, -6);
     head.add(hair);
-    group.userData.materials = [...(group.userData.materials || []), ...(hair.userData.materials || [])];
+    keep(group, 'materials', [...(group.userData.materials || []), ...(hair.userData.materials || [])]);
   }
   return { template: group, chr };
 }
@@ -417,6 +428,6 @@ function buildKart(tree, bspData, seat = { y: 0, z: 0 }, bike = bikeParts(null, 
   const driver = new BrresModelBuilder(db).build(driverModel, { skinned: !!chr, lit: null });
   driver.name = 'driver';
   add(driver, 0, rideHeight + seat.y, seat.z);
-  group.userData.materials = materials;
+  keep(group, 'materials', materials);
   return { template: group, chr };
 }

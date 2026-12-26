@@ -366,14 +366,14 @@ export function TitleBar() {
                 <MenubarSubTrigger><KIND_ICON.ENPT /> Enemy routes</MenubarSubTrigger>
                 <MenubarSubContent>
                   <MenubarItem onSelect={() => ed.ops.autoLinkGroups("ENPT")}><Link /> Link groups in sequence (loop)</MenubarItem>
-                  <MenubarItem onSelect={() => ed.ops.enemyRouteFromItem()}><Copy /> Copy from item routes</MenubarItem>
+                  <MenubarItem onSelect={() => replaceRoute(ed.ops.enemyRouteFromItem())}><Copy /> Copy from item routes</MenubarItem>
                   <MenubarItem onSelect={() => ed.ops.reverseRoute("ENPT")}><ArrowLeftRight /> Reverse direction</MenubarItem>
                 </MenubarSubContent>
               </MenubarSub>
               <MenubarSub>
                 <MenubarSubTrigger><KIND_ICON.ITPT /> Item routes</MenubarSubTrigger>
                 <MenubarSubContent>
-                  <MenubarItem onSelect={() => ed.ops.itemRouteFromEnemy()}><Copy /> Copy from enemy routes</MenubarItem>
+                  <MenubarItem onSelect={() => replaceRoute(ed.ops.itemRouteFromEnemy())}><Copy /> Copy from enemy routes</MenubarItem>
                   <MenubarItem onSelect={() => ed.ops.autoLinkGroups("ITPT")}><Link /> Link groups in sequence (loop)</MenubarItem>
                   <MenubarItem onSelect={() => ed.ops.reverseRoute("ITPT")}><ArrowLeftRight /> Reverse direction</MenubarItem>
                 </MenubarSubContent>
@@ -478,10 +478,14 @@ export async function generateCheckpoints() {
       { key: "keyCount", label: "Key checkpoints", type: "number", value: 3, min: 0, max: 10, hint: "Checkpoints that must be crossed in order (stop shortcuts)." },
     ],
   });
-  if (r) ed.ops.checkpointsFromEnemy({ every: Math.max(1, r.every | 0), width: r.width, auto: r.auto, keyCount: r.keyCount | 0 });
+  if (r) replaceRoute(ed.ops.checkpointsFromEnemy({ every: Math.max(1, r.every | 0), width: r.width, auto: r.auto, keyCount: r.keyCount | 0 }));
 }
 
+// A tool that makes a section anew says why when it has nothing to start from.
+const replaceRoute = (why: string | void) => { if (why) toast.warning(why); };
+
 export async function createRespawns() {
+  if (!editor.doc.kmp.CKPT.length) return dialogs.alert({ title: "No checkpoints", description: "Create the checkpoints first: respawns are placed along them." });
   const r = await dialogs.form({
     title: "Create respawns",
     description: "Places respawn points along the checkpoints, facing the driving direction. Existing respawns are replaced.",

@@ -21,6 +21,28 @@ function nearerDepth(material) {
   material.customProgramCacheKey = () => 'kcl-nearer-depth';
   return material;
 }
+
+// The collision's colours, with the open side of its triangles hatched while `hatch.value` is 1: the
+// game stops a kart only from the side a triangle faces. The back of a wall that is solid from both
+// sides (kclTwin) is not drawn, for there the triangle facing the other way shows its own colour.
+function collisionSides(material, hatch) {
+  nearerDepth(material);
+  const depth = material.onBeforeCompile;
+  material.onBeforeCompile = (shader) => {
+    depth(shader);
+    shader.uniforms.kclHatch = hatch;
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float kclTwin;\nvarying float vKclTwin;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvKclTwin = kclTwin;');
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nuniform float kclHatch;\nvarying float vKclTwin;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+	if ( ! gl_FrontFacing ) {
+		if ( vKclTwin > 0.5 ) discard;
+		if ( kclHatch > 0.5 ) diffuseColor.rgb *= fract( ( gl_FragCoord.x + gl_FragCoord.y ) / 16.0 ) < 0.5 ? 0.12 : 0.75;
+	}`);
+  };
+  material.customProgramCacheKey = () => 'kcl-sides';
+  return material;
+}
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
@@ -32,6 +54,8 @@ import { polygonPieces } from '../formats/brres.js';
 import { moveMatrix, planModelMove, previewModelMove } from './model-move.js';
 import { ModelLibrary, modelKeyForObject } from './models.js';
 import { KCL_HIGHLIGHT_NONE, kclHighlightTest } from './kcl-highlight.js';
+import { collisionNormal, followTriangles, reversedTwins } from './collision.js';
+import { wallsFacingAway, withTwins } from './collision-sides.js';
 import { EffectPreview } from './effect-preview.js';
 import { BloomPass, bloomSettings } from './bloom.js';
 import { cloneModel, bindCHR, applyCHRFrame, applySRTFrame, applyBillboards, collectBillboards } from './brresmodel.js';
@@ -72,6 +96,7 @@ export class Viewport extends EventTarget {
     this.kclHidden = new Set([0x10]); // fall boundaries hide everything below the track
     this.kclHighlight = { ...KCL_HIGHLIGHT_NONE };
     this.kclHighlightCount = 0;
+    this.kclHatch = { value: 1 }; // the open side of the collision is hatched (setSolidSides)
     this.kclOpacity = 1;
     this.kclWireframe = true; // triangle edges help to read the collision shape
     this.paintOverModel = true;
@@ -185,6 +210,7 @@ export class Viewport extends EventTarget {
     this.modelEditingEnabled = true;
     this.models = new ModelLibrary();
     this.cache = new Map();      // entity key -> { obj, sig }
+    this.retired = [];           // models and copies replaced: freed once the scene is made without them
     this.animated = [];          // instances with CHR0 bindings
     this.courseCHRBindings = [];
     this.srtBindings = [];       // texture animations (shared materials)
@@ -375,7 +401,22 @@ export class Viewport extends EventTarget {
       if (this.courseBillboards.length) applyBillboards(this.courseBillboards, this.camera);
     }
   }
-  clearCache() { this.cache.clear(); this.scheduleRebuild(); }
+  clearCache() { this.retireCopies(this.cache); this.cache.clear(); this.scheduleRebuild(); }
+
+  // Copies share the geometry and materials of their model; only the pose of an animated one is its own.
+  retireCopies(cache, kept = null) {
+    for (const [key, entry] of cache) if (kept?.get(key)?.obj !== entry.obj) this.retired.push({ copy: entry.obj });
+  }
+
+  // A model of an object that will not be shown again (its file changed, another track was opened).
+  retireModel(group) { if (group) this.retired.push({ model: group }); }
+
+  freeRetired() {
+    for (const { copy, model } of this.retired.splice(0)) {
+      if (model) this.disposeModelGroup(model);
+      else copy.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.dispose(); });
+    }
+  }
 
   // ---- Shared geometries and materials -------------------------------------
   makeSharedAssets() {
@@ -433,9 +474,13 @@ export class Viewport extends EventTarget {
       const base = o.material;
       let t = this.tinted.get(base.uuid);
       if (!t && base.userData?.tev) {
-        // Shares the uniforms (textures, animated texture matrices) and only brightens the result.
-        t = base.clone();
-        t.uniforms = { ...base.uniforms, uHighlight: { value: 0.45 } };
+        // Shares the uniforms (textures, animated texture matrices) and only brightens the result. Left
+        // out of the copy, which would write every picture out as text and make each texture again.
+        const { uniforms, userData } = base;
+        base.uniforms = {}; base.userData = {};
+        try { t = base.clone(); } finally { base.uniforms = uniforms; base.userData = userData; }
+        t.userData = userData;
+        t.uniforms = { ...uniforms, uHighlight: { value: 0.45 } };
         this.tinted.set(base.uuid, t);
       }
       if (!t) {
@@ -498,6 +543,8 @@ export class Viewport extends EventTarget {
   disposeModelGroup(group) {
     const geometries = new Set(), materials = new Set(), textures = new Set();
     group.traverse((object) => {
+      for (const texture of object.userData.textures instanceof Map ? object.userData.textures.values() : []) if (texture) textures.add(texture);
+      if (object.isSkinnedMesh) object.skeleton.dispose();
       if (object.isMesh) {
         if (object.geometry) geometries.add(object.geometry);
         for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
@@ -510,7 +557,11 @@ export class Viewport extends EventTarget {
       }
     });
     for (const geometry of geometries) { geometry.disposeBoundsTree?.(); geometry.dispose(); }
-    for (const material of materials) material.dispose();
+    for (const material of materials) {
+      material.dispose();
+      this.tinted.get(material.uuid)?.dispose();
+      this.tinted.delete(material.uuid);
+    }
     for (const texture of textures) texture.dispose();
   }
 
@@ -627,7 +678,7 @@ export class Viewport extends EventTarget {
     this.kclMesh = null;
     this.kclDepth = null;
     const kcl = this.doc.kcl;
-    if (!kcl) { this.applyDisplayMode(); return; }
+    if (!kcl) { this.applyDisplayMode(); if (this.geometrySelection?.type === 'collision') this.selectGeometry(null); return; }
     const tris = [];
     for (let t = 0; t < kcl.count; t++) {
       if (kcl.valid && !kcl.valid[t]) continue;
@@ -635,23 +686,25 @@ export class Viewport extends EventTarget {
       tris.push(t);
     }
     const pos = new Float32Array(tris.length * 9);
-    const col = new Float32Array(tris.length * 9);
+    const col = new Float32Array(tris.length * 9), double = new Float32Array(tris.length * 3), twins = reversedTwins(kcl);
     this.kclTriMap = Int32Array.from(tris);
     this.kclDrawIndex = new Int32Array(kcl.count).fill(-1);
     tris.forEach((t, i) => {
       pos.set(kcl.verts.subarray(t * 9, t * 9 + 9), i * 9);
       this.kclDrawIndex[t] = i;
     });
+    tris.forEach((t, i) => { if (twins[t] >= 0 && this.kclDrawIndex[twins[t]] >= 0) double.fill(1, i * 3, i * 3 + 3); });
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geom.setAttribute('kclTwin', new THREE.BufferAttribute(double, 1));
     geom.computeVertexNormals();
     geom.computeBoundsTree();
     this.kclMesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({
       vertexColors: true, side: THREE.DoubleSide, transparent: this.kclOpacity < 1, opacity: this.kclOpacity,
       polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, depthWrite: this.kclOpacity >= 1, forceSinglePass: true,
     }));
-    nearerDepth(this.kclMesh.material);
+    collisionSides(this.kclMesh.material, this.kclHatch);
     this.kclMesh.renderOrder = -1;
     this.refreshKCLColors();
     this.kclGroup.add(this.kclMesh);
@@ -676,7 +729,13 @@ export class Viewport extends EventTarget {
       this.kclGroup.add(wire);
     }
     this.applyDisplayMode();
-    if (this.geometrySelection?.type === 'collision') this.showGeometrySelection();
+    const chosen = this.geometrySelection, was = this.geometrySelectionVerts;
+    if (chosen?.type !== 'collision') return;
+    this.geometrySelectionVerts = kcl.verts;
+    // Triangles added or taken away (an undo, a save): the selection stays on the same ones. With as many
+    // as before they were moved or turned, and keep their number.
+    if (was && was !== kcl.verts && was.length !== kcl.verts.length) this.selectGeometry({ type: 'collision', tris: followTriangles(was, kcl.verts, chosen.tris) });
+    else this.showGeometrySelection();
   }
 
   refreshKCLColors(only) {
@@ -685,7 +744,9 @@ export class Viewport extends EventTarget {
     const col = this.kclMesh.geometry.attributes.color;
     const c = new THREE.Color();
     const list = only || this.kclTriMap;
-    const hl = this.kclHighlight, test = kclHighlightTest(hl);
+    const hl = this.kclHighlight;
+    if (hl.mode === 'facingAway') hl.away = new Set(wallsFacingAway(kcl, this.doc.kmp?.ENPT).away);
+    const test = kclHighlightTest(hl);
     let count = 0;
     for (const t of list) {
       const i = this.kclDrawIndex[t];
@@ -712,6 +773,12 @@ export class Viewport extends EventTarget {
     this.kclHighlight = { ...KCL_HIGHLIGHT_NONE, ...highlight };
     this.refreshKCLColors();
     this.dispatchEvent(new Event('kclhighlight'));
+  }
+
+  // Hatches the side of the collision karts go through.
+  setSolidSides(on) {
+    this.kclHatch.value = on ? 1 : 0;
+    this.needsRender = true;
   }
 
   clearCollisionToolOverlay() {
@@ -1114,6 +1181,7 @@ export class Viewport extends EventTarget {
       const im = new THREE.InstancedMesh(this.geo.arrow, this.mat(color, { kind: 'basic' }), mats.length);
       mats.forEach((m, i) => im.setMatrixAt(i, m));
       im.instanceMatrix.needsUpdate = true;
+      im.userData.ownInstance = true;
       this.kmpGroup.add(im);
     }
     for (const [color, arr] of Object.entries(lines)) {
@@ -1135,7 +1203,9 @@ export class Viewport extends EventTarget {
 
     this.batchKMPVisuals();
 
+    this.retireCopies(this.cache, nextCache);
     this.cache = nextCache;
+    this.freeRetired();
     this.applyDisplayMode();
     this.syncEffects();
     this.needsRender = true;
@@ -1239,7 +1309,10 @@ export class Viewport extends EventTarget {
     this.raycaster.setFromCamera(this.ndc(e), this.camera);
     if (this.tool?.target === 'collision') {
       const hit = this.kclMesh && this.raycaster.intersectObject(this.kclMesh, false)[0];
-      return hit ? { type: 'collision', tri: this.kclTriMap[sourceTriangle(hit)] } : null;
+      if (!hit) return null;
+      // A wall solid from both sides is two triangles in the same place: a click takes both.
+      const tri = this.kclTriMap[sourceTriangle(hit)];
+      return { type: 'collision', tri, tris: withTwins(this.doc.kcl, [tri]) };
     }
     const hit = this.raycaster.intersectObject(this.courseGroup, true).find((h) => h.object.userData.partIndex !== undefined);
     if (!hit) return null;
@@ -1319,10 +1392,18 @@ export class Viewport extends EventTarget {
       selection = pieces.length ? { ...pieces.at(-1), pieces } : null;
     }
     if (selection?.type === 'collision') {
-      const tris = [...new Set(selection.tris || [selection.tri])].filter((tri) => Number.isInteger(tri) && tri >= 0 && tri < (this.doc.kcl?.count ?? 0));
+      let chosen = selection.tris || [selection.tri];
+      const current = mode !== 'replace' && this.geometrySelection?.type === 'collision' ? this.geometrySelection.tris : null;
+      if (current) {
+        // Ctrl on something already selected takes it out; anything else is added.
+        const known = new Set(current), out = new Set(chosen);
+        chosen = mode === 'toggle' && chosen.every((tri) => known.has(tri)) ? current.filter((tri) => !out.has(tri)) : [...current, ...chosen];
+      }
+      const tris = [...new Set(chosen)].filter((tri) => Number.isInteger(tri) && tri >= 0 && tri < (this.doc.kcl?.count ?? 0));
       selection = tris.length ? { type: 'collision', tris, tri: tris.includes(selection.tri) ? selection.tri : tris[tris.length - 1] } : null;
     }
     this.geometrySelection = selection;
+    this.geometrySelectionVerts = this.doc.kcl?.verts;
     this.showGeometrySelection();
     this.updateGizmo();
     this.emit('geometry-selection', selection);
@@ -1352,10 +1433,54 @@ export class Viewport extends EventTarget {
     return box;
   }
 
+  // Arrows from collision triangles towards the side they are solid on: the largest ones when there
+  // are many. verts: nine coordinates each.
+  collisionArrows(verts) {
+    const triangles = [];
+    for (let t = 0; t * 9 < verts.length; t++) {
+      const n = collisionNormal(verts, t);
+      if (!n) continue;
+      const [a, b, c] = [0, 3, 6].map((at) => new THREE.Vector3().fromArray(verts, t * 9 + at));
+      triangles.push({ t, n, size: Math.sqrt(b.sub(a).cross(c.sub(a)).length() / 2) });
+    }
+    triangles.sort((a, b) => b.size - a.size);
+    const shown = triangles.slice(0, 200);
+    if (!shown.length) return null;
+    this.arrowGeometry ||= (() => {
+      // One unit long from the origin up +Y: a shaft and a head, in one geometry.
+      const shaft = new THREE.CylinderGeometry(.035, .035, .7, 6).translate(0, .35, 0).toNonIndexed();
+      const head = new THREE.ConeGeometry(.12, .3, 10).translate(0, .85, 0).toNonIndexed();
+      const join = (name) => Float32Array.from([...shaft.attributes[name].array, ...head.attributes[name].array]);
+      // Shaded by where each face looks, so that one coming towards the view still reads as an arrow.
+      const normal = join('normal'), color = normal.slice();
+      for (let i = 0; i < normal.length; i += 3) {
+        const light = .72 + .28 * (normal[i] * .6 + normal[i + 1] * .8);
+        color.set([light, light * .92, 0], i);
+      }
+      return new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(join('position'), 3)).setAttribute('color', new THREE.BufferAttribute(color, 3));
+    })();
+    const arrows = new THREE.InstancedMesh(this.arrowGeometry, this.selectionMaterial('arrow'), shown.length);
+    const up = new THREE.Vector3(0, 1, 0), at = new THREE.Vector3(), way = new THREE.Vector3(), turn = new THREE.Quaternion(), place = new THREE.Matrix4();
+    shown.forEach(({ t, n, size }, i) => {
+      const o = t * 9, length = Math.min(800, Math.max(100, size * .5));
+      at.set((verts[o] + verts[o + 3] + verts[o + 6]) / 3, (verts[o + 1] + verts[o + 4] + verts[o + 7]) / 3, (verts[o + 2] + verts[o + 5] + verts[o + 8]) / 3);
+      arrows.setMatrixAt(i, place.compose(at, turn.setFromUnitVectors(up, way.set(...n)), new THREE.Vector3(length, length, length)));
+    });
+    arrows.frustumCulled = false;
+    arrows.renderOrder = 101;
+    arrows.raycast = () => {};
+    arrows.userData.sharesGeometry = true;
+    return arrows;
+  }
+
   // The selection's materials are made once and kept: disposing one frees its shader program, which
   // the next frame (a drag redraws the selection every frame) would then have to compile again.
   selectionMaterial(kind) {
     this.selectionMaterials ||= {};
+    if (kind === 'arrow') return this.selectionMaterials.arrow ||= new THREE.MeshBasicMaterial({ vertexColors: true, depthTest: false, transparent: true });
+    if (kind === 'solid') return this.selectionMaterials.solid ||= nearerDepth(new THREE.MeshBasicMaterial({
+      color: 0xffe08a, transparent: true, opacity: 0.5, side: THREE.FrontSide, depthWrite: false,
+    }));
     return this.selectionMaterials[kind] ||= kind === 'tint' ? new THREE.MeshBasicMaterial({
       color: 0xffe08a, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
@@ -1366,6 +1491,7 @@ export class Viewport extends EventTarget {
     for (const child of this.geometryOverlay.children) {
       // The model tint shares the part's position buffer: disposing its geometry would free that buffer too.
       if (!child.userData.sharesGeometry) child.geometry?.dispose?.();
+      if (child.isInstancedMesh) child.dispose();
       if (!Object.values(this.selectionMaterials || {}).includes(child.material)) child.material?.dispose?.();
     }
     this.geometryOverlay.clear();
@@ -1374,15 +1500,22 @@ export class Viewport extends EventTarget {
     if (s.type === 'collision') {
       if (!this.doc.kcl) return;
       const tris = s.tris || [s.tri], preview = this.geometryDrag?.selection === s && this.geometryDrag.previewVertices;
-      const lines = new Float32Array(tris.length * 18);
+      const lines = new Float32Array(tris.length * 18), faces = new Float32Array(tris.length * 9);
       tris.forEach((tri, index) => {
         if (tri < 0 || tri >= this.doc.kcl.count) return;
         const verts = preview ? preview.subarray(index * 9, index * 9 + 9) : this.doc.kcl.verts.subarray(tri * 9, tri * 9 + 9);
         lines.set([...verts.subarray(0, 6), ...verts.subarray(3, 9), ...verts.subarray(6, 9), ...verts.subarray(0, 3)], index * 18);
+        faces.set(verts, index * 9);
       });
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(lines, 3));
       this.geometryOverlay.add(new THREE.LineSegments(geo, this.selectionMaterial('line')));
+      // The solid side is tinted and has the arrows; the other one only has the outline.
+      const solid = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(faces, 3)), this.selectionMaterial('solid'));
+      solid.renderOrder = 60;
+      this.geometryOverlay.add(solid);
+      const arrows = this.collisionArrows(faces);
+      if (arrows) this.geometryOverlay.add(arrows);
     } else if (s.mesh?.parent) {
       const box = this.geometryBox(s);
       if (box.isEmpty()) return;
@@ -1580,6 +1713,24 @@ export class Viewport extends EventTarget {
     }
   }
 
+  // Esc in the middle of a drag: everything goes back where it was, and the rest of the drag does nothing.
+  cancelDrag() {
+    if (!this.dragging) return false;
+    const drag = this.geometryDrag, queued = this.queuedCourseModel;
+    this.geometryDrag = this.dragStart = this.queuedCourseModel = null;
+    if (drag?.selection.type === 'model') { drag.selection.moved = null; drag.preview?.set(null); }
+    this.gizmo.dragging = false;
+    this.onGizmoDragging(false); // a drag without the arrows does not go through the gizmo
+    this.preserveGeometrySelection = true;
+    try { if (this.doc.pending) this.doc.cancelEdit(); }
+    finally { this.preserveGeometrySelection = false; }
+    if (drag?.selection.type === 'collision') this.rebuildKCL();
+    if (queued) this.setCourseModel(queued);
+    this.showGeometrySelection();
+    this.updateGizmo();
+    return true;
+  }
+
   // How the parts being dragged are moved, drawn before it is written. Null when they cannot be: the
   // reason is told when the drag ends.
   modelMovePreview(targets) {
@@ -1602,11 +1753,10 @@ export class Viewport extends EventTarget {
       this.alignTranslation(drag.box, translation, new Set(drag.targets.map((target) => target.mesh)), new Set(drag.items.map((item) => item.info.item.uid)));
       this.pivot.position.copy(drag.pos).add(translation);
     }
-    return {
-      translation,
-      rotation: this.pivot.quaternion.clone().multiply(drag.quat.clone().invert()).normalize(),
-      scale: this.pivot.scale.clone().divide(drag.scale),
-    };
+    const scale = this.pivot.scale.clone().divide(drag.scale);
+    // Dragged through zero, a model would come out inside out, seen (and solid) only from within.
+    if (drag.selection.type === 'model') scale.clampScalar(.01, Infinity);
+    return { translation, rotation: this.pivot.quaternion.clone().multiply(drag.quat.clone().invert()).normalize(), scale };
   }
 
   // Magnetically align a dragged selection with the road or nearby unselected parts.
@@ -1653,9 +1803,13 @@ export class Viewport extends EventTarget {
   }
 
   transformedCollisionVertices(drag, transform) {
+    // Scaled through zero the triangles are mirrored, which would turn their solid side round: two
+    // corners change places to keep it.
+    const mirrored = transform.scale.x * transform.scale.y * transform.scale.z < 0;
     const out = new Float32Array(drag.positions.length), point = new THREE.Vector3();
     for (let k = 0; k < drag.positions.length / 3; k++) {
-      this.transformedGeometryPoint(point.fromArray(drag.positions, k * 3), drag, transform).toArray(out, k * 3);
+      const to = mirrored && k % 3 ? k + (k % 3 === 1 ? 1 : -1) : k;
+      this.transformedGeometryPoint(point.fromArray(drag.positions, k * 3), drag, transform).toArray(out, to * 3);
     }
     return out;
   }
@@ -2042,13 +2196,7 @@ export class Viewport extends EventTarget {
       if (this.tool?.type === 'geometry') {
         const picked = this.pickGeometry(e);
         if (this.tool.target === 'collision' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
-          const current = this.geometrySelection?.type === 'collision' ? [...(this.geometrySelection.tris || [this.geometrySelection.tri])] : [];
-          if (picked) {
-            const at = current.indexOf(picked.tri);
-            if (at >= 0 && (e.ctrlKey || e.metaKey)) current.splice(at, 1);
-            else if (at < 0) current.push(picked.tri);
-          }
-          this.selectGeometry(current.length ? { type: 'collision', tris: current, tri: picked && current.includes(picked.tri) ? picked.tri : current[current.length - 1] } : null);
+          if (picked) this.selectGeometry(picked, e.ctrlKey || e.metaKey ? 'toggle' : 'add');
         } else this.selectGeometry(picked);
         return;
       }

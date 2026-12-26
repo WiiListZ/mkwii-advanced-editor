@@ -7,7 +7,7 @@ import * as React from "react";
 import { CircleHelp, Clapperboard, Download, Film, FolderOpen, History, ImageIcon, LoaderCircle, Pause, Play, RotateCcw, Save, SkipBack, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { NumberField } from "../number-field";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { api } from "../../../js/api.js";
@@ -317,8 +317,7 @@ export function ThpDialog({ initialPath, initialPart, partLabels, packTitles, cl
                   <div className="flex shrink-0 flex-col gap-1 text-[11px] text-muted-foreground" data-length>
                     <div className="flex items-center gap-2">
                       <span>Length of the preview</span>
-                      <Input type="number" step={0.5} min={1} max={8} value={chosenLength ?? CUSTOM_VIDEO_SECONDS} aria-label="Length of the preview (seconds)"
-                        onKeyDown={(e) => e.stopPropagation()} onChange={(e) => { const v = Number(e.target.value); if (v > 0) setChosenLength(Math.max(1, Math.min(8, v))); }} className="h-7 w-16 text-xs" />
+                      <NumberField step={0.5} min={1} max={8} value={chosenLength ?? CUSTOM_VIDEO_SECONDS} aria-label="Length of the preview (seconds)" onValue={setChosenLength} className="h-7 w-16 text-xs" />
                       <span>seconds</span>
                       {chosenLength !== null && chosenLength !== CUSTOM_VIDEO_SECONDS && <Button size="sm" variant="ghost" className="h-7" onClick={() => setChosenLength(null)}><RotateCcw /> {CUSTOM_VIDEO_SECONDS} s</Button>}
                     </div>
@@ -380,10 +379,10 @@ export function ThpDialog({ initialPath, initialPart, partLabels, packTitles, cl
                           <div className="text-[11px] text-muted-foreground">Part of the video file that plays ({round(duration)} s long; at most {round(clipMost)} s{custom ? ", as the game's videos of a cup's tracks" : ""}):</div>
                           <div className="grid grid-cols-2 gap-2">
                             <label className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">Start (s)
-                              <Input type="number" step={0.1} min={0} max={round(duration)} value={round(start)} aria-label="Start of the part" onKeyDown={(e) => e.stopPropagation()} onChange={(e) => change("start", Number(e.target.value) || 0)} className="h-7 text-xs" />
+                              <NumberField commit step={0.1} min={0} max={round(duration)} value={round(start)} aria-label="Start of the part" onValue={(v) => change("start", v)} className="h-7 text-xs" />
                             </label>
                             <label className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">End (s)
-                              <Input type="number" step={0.1} min={0.1} max={round(duration)} value={round(end)} aria-label="End of the part" onKeyDown={(e) => e.stopPropagation()} onChange={(e) => change("end", Number(e.target.value) || 0)} className="h-7 text-xs" />
+                              <NumberField commit step={0.1} min={0.1} max={round(duration)} value={round(end)} aria-label="End of the part" onValue={(v) => change("end", v)} className="h-7 text-xs" />
                             </label>
                           </div>
                           <div className="text-[11px] text-muted-foreground">{round(end - start)} s, then again from its start.</div>

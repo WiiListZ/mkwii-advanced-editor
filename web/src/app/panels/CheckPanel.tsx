@@ -78,7 +78,7 @@ export function CheckPanel() {
           return (
             <div
               key={i}
-              onClick={() => { if (it.key) { ed.doc.select(it.key); ed.viewport.focusSelection(); } }}
+              onClick={() => { if (it.key) { ed.doc.select(it.key); ed.viewport.focusSelection(); } else if (it.tris) ed.showCollisionTriangles(it.tris); }}
               className={cn("flex cursor-pointer gap-2.5 rounded-md border border-l-2 bg-card p-2.5 hover:bg-accent/50", BORDER[it.level as keyof typeof BORDER])}
             >
               <Icon className={cn("mt-0.5 size-4 shrink-0", TONE[it.level as keyof typeof TONE])} />

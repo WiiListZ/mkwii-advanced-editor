@@ -1,7 +1,7 @@
 import { NumberField } from "../number-field";
 import * as React from "react";
 import {
-  Box, BrickWall, ChevronDown, ChevronRight, Circle, Copy, Cylinder, DoorOpen, Download, Eye, EyeOff, FileUp, FlipVertical2, Globe, Hexagon, MousePointer2, Move, PaintBucket, Paintbrush, Plus, RectangleHorizontal, RectangleVertical, RotateCw, Scale3d, Search, Square, Trash2, Triangle, X,
+  Box, BrickWall, ChevronDown, ChevronRight, Circle, Copy, Cylinder, DoorOpen, Download, Eye, EyeOff, FileUp, FlipVertical2, FoldHorizontal, Globe, Hexagon, MousePointer2, Move, PaintBucket, Paintbrush, Plus, RectangleHorizontal, RectangleVertical, RotateCw, Scale3d, Search, Square, Trash2, Triangle, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -15,7 +15,8 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { KCL_TYPES } from "../../../js/data/defs.js";
-import { COLLISION_SHAPES } from "../../../js/editor/collision.js";
+import { COLLISION_SHAPES, reversedTwins } from "../../../js/editor/collision.js";
+import { KCL_SOLID_TYPES } from "../../../js/editor/collision-sides.js";
 import { KCL_HELP, KCL_FIELD_HELP } from "../../../js/data/help.js";
 import { documentedCourses } from "../../../js/data/collision-documentation.js";
 import { collisionGroups, collisionPieces } from "../../../js/editor/collision-groups.js";
@@ -138,6 +139,10 @@ function ShapeOptions() {
           </>}
         </div>
       )}
+      {info.flat && <label className="mt-2 flex items-start gap-2 text-[11px] leading-snug" data-shape-both-sides>
+        <Switch aria-label="Walls solid from both sides" checked={shape.bothSides} onCheckedChange={(v) => ed.setCollisionShape({ bothSides: v })} />
+        <span><span className="block font-medium">Walls solid from both sides</span><span className="text-muted-foreground">{shape.bothSides ? "If it is steep, karts stop against it from either side." : "It stops karts only from the side you draw it from; from behind they go through."}</span></span>
+      </label>}
       {drawing ? (
         <div className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground">
           <span className="flex-1">{Number.isFinite(info.points) ? `${n} of ${info.points} points placed` : `${n} points placed`} on the 3D view</span>
@@ -369,6 +374,12 @@ function SelectionCard({ editing }: { editing: boolean }) {
     return piece ? gateFacing(piece.normal, routeDirection(ed.doc.kmp.ENPT, piece.centre)) : null;
   }, [selectedTris.join(","), ed.version(["kcl"]), sameType, type]);
 
+  // One wall solid from both sides is two triangles in the same place, shown as one.
+  const twins = React.useMemo(() => selectedTris.length ? reversedTwins(kcl) : null, [selectedTris.length > 0, kcl, ed.version(["kcl"])]);
+  const chosen = new Set(selectedTris), doubled = twins ? selectedTris.filter((t) => chosen.has(twins[t])).length : 0;
+  const single = selectedTris.length === 1 || (selectedTris.length === 2 && doubled === 2);
+  const solid = selectedTris.length > 0 && selectedTris.every((t) => KCL_SOLID_TYPES.has(kcl.flags[t] & 31));
+
   return <div className="mt-3 shrink-0 rounded-lg border bg-muted/10" data-collision-selection>
     <div className="flex items-center gap-2 border-b px-3 py-2.5">
       <MousePointer2 className="size-4 text-primary" />
@@ -386,8 +397,8 @@ function SelectionCard({ editing }: { editing: boolean }) {
         {selectedTri >= 0 ? <>
           <div className="flex items-center gap-2 text-xs font-medium">
             <span className="size-3.5 shrink-0 rounded border border-black/30" style={{ background: typeOf(type).color }} />
-            <span className="flex-1">{selectedTris.length === 1 ? `Triangle #${selectedTri + 1}` : `${selectedTris.length} triangles selected`}</span>
-            <span className="font-mono text-[10px] font-normal text-muted-foreground" title="The collision flag: surface type, variant, shadow and the other settings in one number">{selectedTris.length === 1 || (sameType && sameVariant && sameShadow && sameTrick) ? `Flag ${hex(flag)}` : "Mixed flags"}</span>
+            <span className="flex-1">{single ? `Triangle #${selectedTri + 1}` : `${selectedTris.length} triangles selected`}</span>
+            <span className="font-mono text-[10px] font-normal text-muted-foreground" title="The collision flag: surface type, variant, shadow and the other settings in one number">{single || (sameType && sameVariant && sameShadow && sameTrick) ? `Flag ${hex(flag)}` : "Mixed flags"}</span>
           </div>
           <div className="space-y-2.5" data-collision-settings>
             <div className="text-[11px] font-semibold text-muted-foreground">Settings of this collision</div>
@@ -410,12 +421,21 @@ function SelectionCard({ editing }: { editing: boolean }) {
               <p className="m-0 text-muted-foreground">{FACING[facing].text} Flip normal turns it the other way.</p>
             </div>}
           </div>
+          {solid && <div className="flex flex-col gap-2 border-t pt-2.5" data-solid-side={doubled === selectedTris.length ? "both" : doubled ? "mixed" : "one"}>
+            <div className="flex items-center"><span className="flex-1 text-[11px] font-semibold text-muted-foreground">Solid side</span>
+              <Hint title="Select the whole wall" text="Adds the joined triangles that lie flat with the selected ones."><Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => ed.selectWholeWall()}>Select the whole wall</Button></Hint></div>
+            <p className="m-0 text-[11px] leading-snug text-muted-foreground">{doubled === selectedTris.length ? "Solid from both sides." : `Solid from the side the arrows point to${doubled ? "; part of it from both" : ""}. From the hatched side karts go through.`}</p>
+            <div className="grid grid-cols-2 gap-1 [&_button]:gap-1 [&_button]:px-1 [&_button]:text-[11px] [&_svg]:size-3.5">
+              <Hint title="Solid on this side" text="Turns the selected triangles to the side you are looking at them from. Joined ones turn together, as one wall."><Button size="sm" variant="secondary" onClick={() => ed.setCollisionSolidSide("view")}><Eye /> Solid on this side</Button></Hint>
+              <Hint title="Solid on both sides" text="Adds the other side to the selected triangles, so karts stop against them from either. Nintendo's tracks have walls made this way."><Button size="sm" variant="secondary" disabled={doubled === selectedTris.length} onClick={() => ed.setCollisionSolidSide("both")}><FoldHorizontal /> Solid on both sides</Button></Hint>
+            </div>
+          </div>}
           <div className="grid grid-cols-3 gap-1 [&_button]:gap-1 [&_button]:px-1 [&_button]:text-[11px] [&_svg]:size-3.5">
             <Hint title="Duplicate selection" text="Create a copy of the selected collision triangles."><Button size="sm" variant="secondary" onClick={() => ed.duplicateCollisionTriangle()}><Copy /> Duplicate</Button></Hint>
             <Hint title="Flip normal" text="Reverse which side of the selected triangles is solid (for a trigger: from which side it is crossed)."><Button size="sm" variant="secondary" onClick={() => ed.flipCollisionTriangle()}><FlipVertical2 /> Flip normal</Button></Hint>
             <Hint title="Delete selection" text="Remove the selected collision triangles. Ctrl+Z undoes this change."><Button size="sm" variant="ghost" className="text-destructive" onClick={() => ed.deleteCollisionTriangle()}><Trash2 /> Delete</Button></Hint>
           </div>
-          {selectedTris.length === 1 && <Collapsible className="border-t pt-2">
+          {single && <Collapsible className="border-t pt-2">
             <CollapsibleTrigger className="group flex w-full cursor-pointer items-center justify-between py-1 text-[11px] text-muted-foreground hover:text-foreground">Vertex coordinates<ChevronDown className="size-3.5 transition-transform group-data-[state=open]:rotate-180" /></CollapsibleTrigger>
             <CollapsibleContent><div className="mt-2 grid grid-cols-[25px_repeat(3,minmax(0,1fr))] items-center gap-1 text-[11px]">
               <span />{["X", "Y", "Z"].map((axis, i) => <span key={axis} className={cn("text-center font-semibold", ["text-red-400", "text-green-400", "text-blue-400"][i])}>{axis}</span>)}
@@ -443,6 +463,7 @@ function SelectionCard({ editing }: { editing: boolean }) {
 const HIGHLIGHT_MODES: [string, string, string][] = [
   ["none", "None", ""],
   ["trickable", "Trickable road", "Triangles with the trickable bit: a kart leaving them in the air can do a trick."],
+  ["facingAway", "Walls facing away", "Walls turned away from the road, as seen from the enemy route. A wall is solid only from the side it faces, so karts go through these."],
   ["horizontalWalls", "Horizontal walls", "Walls lying almost flat. A kart driving onto one is pushed back as by a wall: usually a mistake."],
   ["barrelRoll", "Barrel-roll walls", "Walls with the soft-wall bit: bikes do not barrel-roll when they hit them."],
   ["slopedWalls", "Sloped walls", "Walls that face partly upwards. Karts can be thrown when they land on one."],
@@ -470,6 +491,7 @@ function CollisionHighlight() {
   );
   const range = (n: number) => Array.from({ length: n }, (_, i) => [i, String(i)] as [number, string]);
   const mode = HIGHLIGHT_MODES.find((m) => m[0] === hl.mode) || HIGHLIGHT_MODES[0];
+  const away = hl.mode === "facingAway" ? ed.wallsFacingAway() : [];
   return <div className="mt-3 flex shrink-0 flex-col gap-2 rounded-lg border px-3 py-2" data-collision-highlight>
     <div className="flex items-center gap-2">
       <span className="flex-1 text-xs font-semibold">Highlight</span>
@@ -477,6 +499,10 @@ function CollisionHighlight() {
         {HIGHLIGHT_MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </SelectBox>
     </div>
+    <label className="flex items-start gap-2 text-[11px] leading-snug" data-open-sides>
+      <span className="flex-1"><span className="block text-xs font-medium">Hatch the open side</span><span className="text-muted-foreground">Collision is solid only from the side it faces: karts go through the hatched one.</span></span>
+      <Switch aria-label="Hatch the open side of the collision" checked={ed.settings.solidSides} onCheckedChange={(v) => ed.setSetting("solidSides", v)} />
+    </label>
     {mode[2] && <p className="m-0 text-[11px] leading-snug text-muted-foreground">{mode[2]}</p>}
     {hl.mode === "custom" && <div className="grid grid-cols-2 gap-2">
       {any(hl.type, (v) => set({ type: v }), (KCL_TYPES as any[]).map((t) => [t.id, `${hex(t.id, 2)} ${t.name}`]), "Type")}
@@ -490,6 +516,10 @@ function CollisionHighlight() {
       to <NumberField aria-label="Last triangle" className="h-7 w-24 text-xs" min={0} max={Math.max(0, (ed.doc.kcl?.count ?? 1) - 1)} step={1} integer commit value={Math.max(0, hl.max)} onValue={(v) => set({ max: v, min: hl.min < 0 ? v : Math.min(v, hl.min) })} />
     </div>}
     {hl.mode !== "none" && <p className="m-0 text-[11px] text-muted-foreground" data-highlight-count>{vp.kclHighlightCount.toLocaleString()} shown triangle{vp.kclHighlightCount === 1 ? "" : "s"} match. Hidden kinds are not counted.</p>}
+    {hl.mode === "facingAway" && away.length > 0 && <div className="grid grid-cols-2 gap-1" data-facing-away>
+      <Button size="sm" variant="secondary" className="px-1 text-[11px]" onClick={() => ed.selectCollisionTriangles(away, { focus: true })}>Select them</Button>
+      <Button size="sm" variant="secondary" className="px-1 text-[11px]" onClick={() => ed.setCollisionSolidSide("both", away)}>Solid on both sides</Button>
+    </div>}
   </div>;
 }
 
